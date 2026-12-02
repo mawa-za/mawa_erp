@@ -25,6 +25,7 @@ import 'models/tenant_experience.dart';
 // Import missing screens for legacy navigation fallback
 import '../auth/role_selection_screen.dart';
 import '../auth/change_password_screen.dart';
+import '../settings/screens/tenant_support_access_screen.dart';
 import '../settings/screens/api_log_list_screen.dart';
 import '../settings/screens/pos_printing_settings_screen.dart';
 import '../settings/screens/system_installation_files_screen.dart';
@@ -1911,6 +1912,11 @@ class _MyHomePageState extends State<MyHomePage> with SingleTickerProviderStateM
             MaterialPageRoute(builder: (context) => const ChangePasswordScreen()),
           );
         }
+        if (value == 'tenant_support') {
+          Navigator.of(context).push(MaterialPageRoute(
+            builder: (context) => const TenantSupportAccessScreen(),
+          ));
+        }
         if (value == 'printer_settings') {
           Navigator.of(context).push(
             MaterialPageRoute(builder: (context) => const PosPrintingSettingsScreen()),
@@ -1962,6 +1968,15 @@ class _MyHomePageState extends State<MyHomePage> with SingleTickerProviderStateM
             contentPadding: EdgeInsets.zero,
           ),
         ),
+        if (_accessProfile?.platformSession != true)
+          const PopupMenuItem(
+            value: 'tenant_support',
+            child: ListTile(
+              leading: Icon(Icons.support_agent_outlined),
+              title: Text('MAWA Support access'),
+              contentPadding: EdgeInsets.zero,
+            ),
+          ),
         const PopupMenuItem(
           value: 'printer_settings',
           child: ListTile(
