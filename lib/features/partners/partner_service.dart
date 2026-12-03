@@ -55,7 +55,12 @@ class PartnerService {
     try {
       final response = await _apiClient.post('/v2/partner', body: partnerInboundDto);
       if (response.statusCode == 200 || response.statusCode == 201) {
-        return Partner.fromJson(jsonDecode(response.body));
+        final data = Map<String, dynamic>.from(jsonDecode(response.body) as Map);
+        // Older backend deployments may omit partnerType from the create response.
+        if ((data['partnerType'] ?? '').toString().trim().isEmpty) {
+          data['partnerType'] = partnerInboundDto['partnerType'] ?? 'INDIVIDUAL';
+        }
+        return Partner.fromJson(data);
       } else {
         throw AppException('Failed to create partner: ${response.body}');
       }

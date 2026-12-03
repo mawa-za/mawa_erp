@@ -833,7 +833,7 @@ class _InvoiceCreateScreenState extends State<InvoiceCreateScreen> {
               'Quick Create Customer',
               style: TextStyle(fontWeight: FontWeight.w700),
             ),
-            subtitle: const Text('Names plus contact number and/or email'),
+            subtitle: const Text('Individual or organisation • contact number and/or email'),
             onTap: () => _createCustomerFromSearch(controller, query),
           ),
         );
