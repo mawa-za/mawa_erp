@@ -43,7 +43,7 @@ class _ResellerClientManagementScreenState extends State<ResellerClientManagemen
         const SizedBox(height: 6),
         const Text('External clients and non-MAWA services remain under Customers and Service Management in this tenant.'), const SizedBox(height: 12),
         if (clients.isEmpty) const Card(child: Padding(padding: EdgeInsets.all(24), child: Text('No MAWA tenants are assigned to this reseller.')))
-        else ...clients.map((client) => _clientCard(client, sessions)),
+        else ...clients.map((client) => _clientCard(client, sessions, profile['mayInvoiceClients'] == true)),
       ]));
     }),
   );
@@ -59,7 +59,7 @@ class _ResellerClientManagementScreenState extends State<ResellerClientManagemen
   ));
   Widget _metric(IconData icon, String value, String label) => SizedBox(width: 180, child: Row(children: [Icon(icon, size: 30), const SizedBox(width: 12), Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(value, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)), Text(label)]))]));
 
-  Widget _clientCard(Map<String, dynamic> client, List<Map<String, dynamic>> sessions) {
+  Widget _clientCard(Map<String, dynamic> client, List<Map<String, dynamic>> sessions, bool mayInvoice) {
     final active = sessions.where((session) => session['clientTenantId'] == client['clientTenantId']).toList();
     final tenantStatus = client['clientTenantStatus']?.toString() ?? 'ACTIVE';
     return Card(margin: const EdgeInsets.only(bottom: 12), child: Padding(padding: const EdgeInsets.all(16), child: Row(children: [
@@ -79,9 +79,25 @@ class _ResellerClientManagementScreenState extends State<ResellerClientManagemen
           TextButton.icon(onPressed: () => _openSession(active.first), icon: const Icon(Icons.open_in_new_rounded), label: const Text('Open tenant')),
           IconButton(onPressed: () => _revokeSession(active.first), icon: const Icon(Icons.cancel_outlined), tooltip: 'Revoke support session'),
         ]),
+        if (mayInvoice && tenantStatus == 'ACTIVE' && client['billingResponsibility'] == 'RESELLER_TO_CLIENT' && client['primaryReseller'] == true)
+          TextButton.icon(onPressed: () => _retailBilling(client), icon: const Icon(Icons.receipt_long), label: const Text('Recurring billing terms')),
         const Text('Start support access from an active ticket.', style: TextStyle(fontSize: 12)),
       ]),
     ])));
+  }
+
+  Future<void> _retailBilling(Map<String, dynamic> client) async {
+    try {
+      final id = client['clientTenantId'].toString();
+      final existing = await _service.recurringBilling(id);
+      if (!mounted) return;
+      await showDialog<void>(context: context, builder: (_) => _RetailBillingDialog(
+        existing: Map<String, dynamic>.from(existing['proposal'] as Map? ?? const {}),
+        save: (body) => _service.saveRecurringBilling(id, body),
+      ));
+    } catch (error) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(_friendly(error))));
+    }
   }
 
   Widget _ticketCard(Map<String, dynamic> ticket, List<Map<String, dynamic>> clients, List<Map<String, dynamic>> sessions) {
@@ -292,3 +308,73 @@ class _SupportSessionDialogState extends State<_SupportSessionDialog> {
 
 String _label(Object? value) => (value?.toString() ?? '').toLowerCase().split('_').map((p) => p.isEmpty ? p : '${p[0].toUpperCase()}${p.substring(1)}').join(' ');
 String _friendly(Object? error) { if (error is AppException) return error.message; return error?.toString() ?? 'Something went wrong'; }
+
+
+class _RetailBillingDialog extends StatefulWidget {
+  final Map<String, dynamic> existing;
+  final Future<Map<String, dynamic>> Function(Map<String, dynamic>) save;
+  const _RetailBillingDialog({required this.existing, required this.save});
+  @override State<_RetailBillingDialog> createState() => _RetailBillingDialogState();
+}
+class _RetailBillingDialogState extends State<_RetailBillingDialog> {
+  final _form = GlobalKey<FormState>();
+  late final TextEditingController _partner, _description, _cents, _start, _days;
+  late String _cycle;
+  bool _busy = false;
+  String? _message;
+  @override void initState() {
+    super.initState();
+    final e = widget.existing;
+    _partner = TextEditingController(text: e['partnerNumber']?.toString() ?? '');
+    _description = TextEditingController(text: e['description']?.toString() ?? '');
+    _cents = TextEditingController(text: e['priceCents']?.toString() ?? '');
+    _start = TextEditingController(text: e['firstPeriodStart']?.toString().split('T').first ?? '');
+    _days = TextEditingController(text: e['paymentTermsDays']?.toString() ?? '30');
+    _cycle = e['cycle']?.toString() ?? 'MONTHLY';
+  }
+  @override void dispose() {
+    for (final c in [_partner, _description, _cents, _start, _days]) { c.dispose(); }
+    super.dispose();
+  }
+  Widget _field(TextEditingController c, String label) => TextFormField(controller: c, enabled: !_busy,
+    decoration: InputDecoration(labelText: label), validator: (v) => v == null || v.trim().isEmpty ? 'Required' : null);
+  Future<void> _save() async {
+    if (!_form.currentState!.validate()) return;
+    final cents = int.tryParse(_cents.text.trim());
+    final days = int.tryParse(_days.text.trim());
+    final date = _start.text.trim();
+    if (cents == null || cents <= 0 || days == null || days < 0 || days > 365 ||
+        !RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(date) || DateTime.tryParse(date) == null) {
+      setState(() => _message = 'Check price in cents, ISO date and payment terms.'); return;
+    }
+    setState(() { _busy = true; _message = null; });
+    try {
+      final result = await widget.save({'partnerNumber': _partner.text.trim(), 'description': _description.text.trim(),
+        'cycle': _cycle, 'priceCents': cents, 'firstPeriodStart': date, 'paymentTermsDays': days});
+      if (mounted) setState(() => _message = 'Draft saved. Period: ${result['periodStart']} to ${result['periodEnd']}. '
+          'Indicative invoice date: ${result['illustrativeInvoiceDate']}; due: ${result['illustrativeDueDate']}. No invoice created.');
+    } catch (error) {
+      if (mounted) setState(() => _message = 'Unable to save terms. $error');
+    } finally { if (mounted) setState(() => _busy = false); }
+  }
+  @override Widget build(BuildContext context) => AlertDialog(
+    title: const Text('Recurring billing terms'),
+    content: SizedBox(width: 480, child: SingleChildScrollView(child: Form(key: _form, child: Column(
+      mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+        const Text('Draft retail pricing only. No recurring invoices are activated. Prices are before tax.'),
+        _field(_partner, 'Customer partner number (your ERP)'), _field(_description, 'Charge description'),
+        _field(_cents, 'Price per period in cents (ZAR)'),
+        DropdownButtonFormField<String>(value: _cycle, decoration: const InputDecoration(labelText: 'Frequency'),
+          items: const [DropdownMenuItem(value: 'MONTHLY', child: Text('Monthly')),
+            DropdownMenuItem(value: 'QUARTERLY', child: Text('Quarterly')),
+            DropdownMenuItem(value: 'SEMI_ANNUAL', child: Text('Semi-annual')),
+            DropdownMenuItem(value: 'ANNUAL', child: Text('Annual'))],
+          onChanged: _busy ? null : (v) => setState(() => _cycle = v!)),
+        _field(_start, 'First period start (YYYY-MM-DD)'), _field(_days, 'Payment terms (days)'),
+        if (_message != null) Padding(padding: const EdgeInsets.only(top: 12), child: Text(_message!)),
+      ],
+    )))),
+    actions: [TextButton(onPressed: _busy ? null : () => Navigator.pop(context), child: const Text('Close')),
+      FilledButton(onPressed: _busy ? null : _save, child: Text(_busy ? 'Saving…' : 'Save draft and preview'))],
+  );
+}
