@@ -81,6 +81,8 @@ class _ResellerClientManagementScreenState extends State<ResellerClientManagemen
         ]),
         if (mayInvoice && tenantStatus == 'ACTIVE' && client['billingResponsibility'] == 'RESELLER_TO_CLIENT' && client['primaryReseller'] == true)
           TextButton.icon(onPressed: () => _retailBilling(client), icon: const Icon(Icons.receipt_long), label: const Text('Recurring billing terms')),
+        if (mayInvoice && tenantStatus == 'ACTIVE' && client['billingResponsibility'] == 'RESELLER_TO_CLIENT' && client['primaryReseller'] == true)
+          TextButton.icon(onPressed: () => _reviewRetailBilling(client), icon: const Icon(Icons.fact_check_outlined), label: const Text('Review billing mapping')),
         const Text('Start support access from an active ticket.', style: TextStyle(fontSize: 12)),
       ]),
     ])));
@@ -95,6 +97,23 @@ class _ResellerClientManagementScreenState extends State<ResellerClientManagemen
         existing: Map<String, dynamic>.from(existing['proposal'] as Map? ?? const {}),
         save: (body) => _service.saveRecurringBilling(id, body),
       ));
+    } catch (error) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(_friendly(error))));
+    }
+  }
+
+  Future<void> _reviewRetailBilling(Map<String, dynamic> client) async {
+    final id = client['clientTenantId'].toString();
+    try {
+      final review = await _service.recurringBillingMappingReview(id);
+      if (!mounted) return;
+      await showDialog<void>(context: context, barrierDismissible: false,
+        builder: (_) => _RetailMappingReviewDialog(
+          clientName: client['clientTenantName']?.toString() ?? id,
+          review: review,
+          verify: (revision, body) => _service.verifyRecurringBillingMapping(id, revision, body),
+          preview: (revision, body) => _service.previewRecurringBillingVat(id, revision, body),
+        ));
     } catch (error) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(_friendly(error))));
     }
@@ -377,4 +396,161 @@ class _RetailBillingDialogState extends State<_RetailBillingDialog> {
     actions: [TextButton(onPressed: _busy ? null : () => Navigator.pop(context), child: const Text('Close')),
       FilledButton(onPressed: _busy ? null : _save, child: Text(_busy ? 'Saving…' : 'Save draft and preview'))],
   );
+}
+
+
+class _RetailMappingReviewDialog extends StatefulWidget {
+  const _RetailMappingReviewDialog({required this.clientName, required this.review, required this.verify, required this.preview});
+  final String clientName;
+  final Map<String, dynamic> review;
+  final Future<Map<String, dynamic>> Function(int, Map<String, dynamic>) verify;
+  final Future<Map<String, dynamic>> Function(int, Map<String, dynamic>) preview;
+  @override
+  State<_RetailMappingReviewDialog> createState() => _RetailMappingReviewDialogState();
+}
+
+class _RetailMappingReviewDialogState extends State<_RetailMappingReviewDialog> {
+  final _form = GlobalKey<FormState>();
+  final _product = TextEditingController();
+  final _evidence = TextEditingController();
+  final _periodIndex = TextEditingController(text: '0');
+  String? _taxTreatment;
+  Map<String, dynamic>? _quote;
+  bool _confirmed = false;
+  bool _busy = false;
+  bool _verified = false;
+  String? _message;
+  @override
+  void dispose() {
+    _product.dispose();
+    _evidence.dispose();
+    _periodIndex.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    if (_busy || !_confirmed || !_form.currentState!.validate()) return;
+    final revision = int.tryParse(widget.review['revisionId'].toString());
+    if (revision == null) return;
+    setState(() { _busy = true; _message = null; });
+    try {
+      final result = await widget.verify(revision, {
+        'productCode': _product.text.trim(),
+        'evidenceReference': _evidence.text.trim(),
+      });
+      if (mounted) setState(() {
+        _verified = result['status'] == 'MAPPING_REVIEWED_NOT_ACTIVE';
+        _message = _verified ? 'Mapping verified. Billing is not active.' : 'Unexpected response. Close and reload before retrying.';
+      });
+    } catch (_) {
+      if (mounted) setState(() => _message = 'Verification failed. Check your permission, independent reviewer status, product and proposal revision. Close and reload if the proposal changed.');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _previewVat() async {
+    if (_busy || _taxTreatment == null) return;
+    final index = int.tryParse(_periodIndex.text.trim());
+    final revision = int.tryParse(widget.review['revisionId'].toString());
+    if (revision == null || index == null || index < 0 || index > 1200) {
+      setState(() { _quote = null; _message = 'Enter a period index between 0 and 1200.'; });
+      return;
+    }
+    setState(() { _busy = true; _message = null; _quote = null; });
+    try {
+      final result = await widget.preview(revision, {'periodIndex': index, 'taxTreatment': _taxTreatment});
+      if (mounted) setState(() {
+        if (result['status'] == 'INDICATIVE_PREVIEW_ONLY') {
+          _quote = result;
+        } else {
+          _message = 'Unexpected preview response. Close and reload.';
+        }
+      });
+    } catch (_) {
+      if (mounted) setState(() => _message = 'Unable to calculate preview. Check that the proposal is current, the product is saleable and exactly one valid VAT policy covers the indicative invoice date.');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  String _money(dynamic cents) {
+    final amount = int.tryParse(cents.toString());
+    return amount == null ? '—' : 'R${(amount / 100).toStringAsFixed(2)}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final r = widget.review;
+    final pending = r['status'] == 'REVIEW_REQUIRED' && !_verified;
+    final canPreview = r['status'] == 'MAPPING_REVIEWED_NOT_ACTIVE' || _verified;
+    final cents = int.tryParse(r['priceCents'].toString());
+    return PopScope(canPop: !_busy, child: AlertDialog(
+      title: Text('Review billing mapping — ${widget.clientName}'),
+      content: SizedBox(width: 520, child: SingleChildScrollView(child: Form(key: _form,
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Text('Independent verification only. This does not activate billing, create invoices or submit to Xero.'),
+          const SizedBox(height: 12),
+          if (r['status'] == 'NOT_CONFIGURED') const Text('No billing proposal exists.') else ...[
+            Text('Proposal revision: ${r['revisionId']}'),
+            Text('Local customer: ${r['partnerNumber']}'),
+            Text('Description: ${r['description']}'),
+            Text('Frequency: ${r['cycle']}'),
+            if (cents != null) Text('Price before tax: R${(cents / 100).toStringAsFixed(2)}'),
+            Text('First period: ${r['firstPeriodStart']}'),
+            Text('Payment terms: ${r['paymentTermsDays']} days'),
+            Text('Created by: ${r['createdBy']}'),
+            if (r['status'] == 'MAPPING_REVIEWED_NOT_ACTIVE') ...[
+              const Divider(),
+              Text('Verified by: ${r['verifiedBy']}'),
+              Text('Verified at: ${r['verifiedAt']}'),
+              Text('Product ID: ${r['productId']}'),
+              Text('Evidence reference: ${r['evidenceReference']}'),
+            ],
+          ],
+          if (pending) ...[
+            const Divider(),
+            TextFormField(controller: _product, enabled: !_busy, maxLength: 100,
+              decoration: const InputDecoration(labelText: 'Billing product code'),
+              validator: (v) => v == null || v.trim().isEmpty ? 'Required' : null),
+            TextFormField(controller: _evidence, enabled: !_busy, maxLength: 255,
+              decoration: const InputDecoration(labelText: 'Customer agreement / evidence reference'),
+              validator: (v) => v == null || v.trim().isEmpty ? 'Required' : null),
+            CheckboxListTile(contentPadding: EdgeInsets.zero, value: _confirmed,
+              onChanged: _busy ? null : (v) => setState(() => _confirmed = v == true),
+              title: const Text('I independently checked the customer agreement and billing product against this revision.')),
+          ],
+          if (canPreview) ...[
+            const Divider(),
+            const Text('Indicative VAT preview (not an approved tax classification)'),
+            TextField(controller: _periodIndex, enabled: !_busy, keyboardType: TextInputType.number,
+              onChanged: (_) => setState(() => _quote = null),
+              decoration: const InputDecoration(labelText: 'Period index (0 = first period)')),
+            DropdownButtonFormField<String>(value: _taxTreatment,
+              decoration: const InputDecoration(labelText: 'Tax treatment for preview'),
+              items: const [DropdownMenuItem(value: 'STANDARD', child: Text('Standard VAT')),
+                DropdownMenuItem(value: 'ZERO_RATED', child: Text('Zero-rated')),
+                DropdownMenuItem(value: 'EXEMPT', child: Text('Exempt')),
+                DropdownMenuItem(value: 'NO_TAX', child: Text('No tax'))],
+              onChanged: _busy ? null : (v) => setState(() { _taxTreatment = v; _quote = null; })),
+            OutlinedButton(onPressed: _busy || _taxTreatment == null ? null : _previewVat,
+              child: const Text('Calculate VAT preview')),
+            if (_quote != null) ...[
+              Text('Period: ${_quote!['periodStart']} to ${_quote!['periodEnd']}'),
+              Text('Indicative invoice date: ${_quote!['illustrativeInvoiceDate']}'),
+              Text('Indicative due date: ${_quote!['illustrativeDueDate']}'),
+              Text('Net: ${_money(_quote!['netCents'])}'),
+              Text('VAT (${_quote!['vatRatePercent']}%): ${_money(_quote!['taxCents'])}'),
+              Text('Total: ${_money(_quote!['totalCents'])}', style: const TextStyle(fontWeight: FontWeight.bold)),
+              const Text('The billing price is exclusive of VAT. No invoice or accounting entry has been created.'),
+            ],
+          ],
+          if (_message != null) Text(_message!),
+        ]),
+      ))),
+      actions: [TextButton(onPressed: _busy ? null : () => Navigator.pop(context), child: const Text('Close')),
+        if (pending) FilledButton(onPressed: _busy || !_confirmed ? null : _submit,
+          child: Text(_busy ? 'Verifying…' : 'Verify mapping'))],
+    ));
+  }
 }
