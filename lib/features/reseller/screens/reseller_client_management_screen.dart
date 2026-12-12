@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../services/reseller_portal_service.dart';
 import '../../../core/errors/app_error.dart';
+import '../../bank_transactions/widgets/bank_deposit_id_field.dart';
 
 class ResellerClientManagementScreen extends StatefulWidget {
   const ResellerClientManagementScreen({super.key});
@@ -680,7 +681,7 @@ class _RetailAgreementDialogState extends State<_RetailAgreementDialog> {
       return;
     }
     await showDialog<void>(context: context, barrierDismissible: false,
-      builder: (_) => _RecurringXeroTestDialog(periods: periods, action: widget.xeroAction, emailTestAllowed: data['emailTestAllowed'] == true));
+      builder: (_) => _RecurringXeroTestDialog(periods: periods, action: widget.xeroAction, emailTestAllowed: data['emailTestAllowed'] == true, recipientReviewAllowed: data['recipientReviewAllowed'] == true, paymentPreviewAllowed: data['paymentPreviewAllowed'] == true));
     if (!mounted) return;
     final refreshed = await widget.reloadAgreement();
     if (mounted) setState(() => _agreement = refreshed);
@@ -756,8 +757,8 @@ class _RetailAgreementDialogState extends State<_RetailAgreementDialog> {
 
 /// Separate interactive test posting. Never retries a financial POST automatically.
 class _RecurringXeroTestDialog extends StatefulWidget {
-  const _RecurringXeroTestDialog({required this.periods, required this.action, required this.emailTestAllowed});
-  final bool emailTestAllowed;
+  const _RecurringXeroTestDialog({required this.periods, required this.action, required this.emailTestAllowed, required this.recipientReviewAllowed, required this.paymentPreviewAllowed});
+  final bool emailTestAllowed, recipientReviewAllowed, paymentPreviewAllowed;
   final List<Map<String, dynamic>> periods;
   final Future<Map<String, dynamic>> Function(int, String, Map<String, dynamic>) action;
   @override State<_RecurringXeroTestDialog> createState() => _RecurringXeroTestDialogState();
@@ -765,6 +766,8 @@ class _RecurringXeroTestDialog extends StatefulWidget {
 
 class _RecurringXeroTestDialogState extends State<_RecurringXeroTestDialog> {
   final _evidence = TextEditingController();
+  final _recipientEvidence = TextEditingController(), _deposit = TextEditingController();
+  Map<String, dynamic>? _recipientResult, _paymentResult;
   late String _selected = widget.periods.first['periodIndex'].toString();
   Map<String, dynamic>? _result, _preview, _emailPreview, _emailResult;
   bool _emailConfirmed = false;
@@ -774,12 +777,15 @@ class _RecurringXeroTestDialogState extends State<_RecurringXeroTestDialog> {
   String get _status => (_result?['status'] ?? _period['xeroStatus'] ?? 'NOT_RESERVED').toString();
   bool get _pending => ['RESERVED', 'RECONCILIATION_REQUIRED'].contains(_status);
   bool get _notReserved => _status == 'NOT_RESERVED' || _status == 'PREVIEW_ONLY';
-  @override void dispose() { _evidence.dispose(); super.dispose(); }
+  @override void initState() { super.initState(); _deposit.addListener(_depositChanged); }
+  void _depositChanged() { if (mounted) setState(() => _paymentResult = null); }
+  @override void dispose() { _deposit.removeListener(_depositChanged); _evidence.dispose(); _recipientEvidence.dispose(); _deposit.dispose(); super.dispose(); }
 
   void _reset(String value) => setState(() {
     _selected = value; _result = null; _preview = null; _confirmed = false;
     _emailPreview = null; _emailResult = null; _emailConfirmed = false;
     _mustCheck = false; _message = null; _evidence.clear();
+    _recipientResult = null; _paymentResult = null; _recipientEvidence.clear(); _deposit.clear();
   });
   String _money(dynamic cents) {
     final n = int.tryParse(cents.toString());
@@ -861,6 +867,34 @@ class _RecurringXeroTestDialogState extends State<_RecurringXeroTestDialog> {
       });
     } finally { if (mounted) setState(() => _busy = false); }
   }
+  Future<void> _readinessCall(String action) async {
+    if (_busy || _status != 'POSTED') return;
+    if (action == 'payment-preview' ? !widget.paymentPreviewAllowed : !widget.recipientReviewAllowed) return;
+    final invoiceId = _period['invoiceId']?.toString();
+    if (invoiceId == null || invoiceId.isEmpty) return;
+    final body = <String, dynamic>{'invoiceId': invoiceId};
+    if (action == 'recipient-verify') {
+      if (_recipientResult?['status'] != 'RECIPIENT_PREVIEW' || _recipientEvidence.text.trim().isEmpty) return;
+      body['recipientHash'] = _recipientResult!['recipientHash'];
+      body['evidenceReference'] = _recipientEvidence.text.trim();
+    }
+    if (action == 'payment-preview') body['depositId'] = _deposit.text.trim();
+    setState(() { _busy = true; _message = null; });
+    try {
+      final result = await widget.action(int.parse(_selected), action, body);
+      if (!mounted) return;
+      if (result['invoiceId']?.toString() != invoiceId || result['testOnly'] != true) throw StateError('Unexpected readiness result');
+      if (action == 'payment-preview') {
+        if (result['status'] != 'PAYMENT_PREVIEW_ONLY' || result['allocationAllowed'] != false) throw StateError('Unexpected payment preview');
+        setState(() => _paymentResult = result);
+      } else {
+        if (!['RECIPIENT_PREVIEW', 'RECIPIENT_REVIEWED', 'RECIPIENT_CHANGED'].contains(result['status']) || result['deliveryAllowed'] != false) throw StateError('Unexpected recipient review');
+        setState(() => _recipientResult = result);
+      }
+    } catch (error) {
+      if (mounted) setState(() { _recipientResult = null; _paymentResult = null; _message = _friendly(error); });
+    } finally { if (mounted) setState(() => _busy = false); }
+  }
   @override Widget build(BuildContext context) => PopScope(canPop: !_busy, child: AlertDialog(
     title: const Text('Recurring invoice — Xero test'),
     content: SizedBox(width: 560, child: SingleChildScrollView(child: Column(
@@ -902,6 +936,29 @@ class _RecurringXeroTestDialogState extends State<_RecurringXeroTestDialog> {
             title: const Text('I have independently verified the test organisation, customer, account, VAT classification and invoice amounts.')),
           FilledButton(onPressed: _busy || !_confirmed || _evidence.text.trim().isEmpty || _mustCheck ? null : () => _call('submit'),
             child: const Text('Submit to test Xero')),
+        ],
+        if (widget.recipientReviewAllowed && _status == 'POSTED') ...[
+          const Divider(),
+          const Text('Customer recipient review — evidence only; no email delivery'),
+          OutlinedButton(onPressed: _busy ? null : () => _readinessCall('recipient-preview'), child: const Text('Load current customer email')),
+          if (_recipientResult != null) ...[
+            SelectableText('Customer contact: ${_recipientResult!['recipient']}'),
+            Text('Review: ${_recipientResult!['status']}'),
+            if (_recipientResult!['status'] == 'RECIPIENT_PREVIEW') ...[
+              TextField(controller: _recipientEvidence, enabled: !_busy, maxLength: 255, decoration: const InputDecoration(labelText: 'Evidence of customer-authorised billing recipient'), onChanged: (_) => setState(() {})),
+              FilledButton(onPressed: _busy || _recipientEvidence.text.trim().isEmpty ? null : () => _readinessCall('recipient-verify'), child: const Text('Record verified recipient (no email)')),
+            ],
+          ],
+        ],
+        if (widget.paymentPreviewAllowed && _status == 'POSTED') ...[
+          const Divider(),
+          const Text('Bank credit preview — no payment or deposit allocation'),
+          AbsorbPointer(absorbing: _busy, child: BankDepositIdField(controller: _deposit, isRequired: true)),
+          OutlinedButton(onPressed: _busy || _deposit.text.trim().isEmpty ? null : () => _readinessCall('payment-preview'), child: const Text('Check exact credit candidate')),
+          if (_paymentResult != null) ...[
+            Text('Available: ${_money(_paymentResult!['availableCents'])} | Invoice: ${_money(_paymentResult!['invoiceTotalCents'])}'),
+            Text(_paymentResult!['exactCandidate'] == true ? 'Exact candidate; independent payment review still required.' : 'Not an exact unallocated credit candidate.'),
+          ],
         ],
         if (widget.emailTestAllowed && _status == 'POSTED') ...[
           const Divider(),
