@@ -680,7 +680,7 @@ class _RetailAgreementDialogState extends State<_RetailAgreementDialog> {
       return;
     }
     await showDialog<void>(context: context, barrierDismissible: false,
-      builder: (_) => _RecurringXeroTestDialog(periods: periods, action: widget.xeroAction));
+      builder: (_) => _RecurringXeroTestDialog(periods: periods, action: widget.xeroAction, emailTestAllowed: data['emailTestAllowed'] == true));
     if (!mounted) return;
     final refreshed = await widget.reloadAgreement();
     if (mounted) setState(() => _agreement = refreshed);
@@ -756,7 +756,8 @@ class _RetailAgreementDialogState extends State<_RetailAgreementDialog> {
 
 /// Separate interactive test posting. Never retries a financial POST automatically.
 class _RecurringXeroTestDialog extends StatefulWidget {
-  const _RecurringXeroTestDialog({required this.periods, required this.action});
+  const _RecurringXeroTestDialog({required this.periods, required this.action, required this.emailTestAllowed});
+  final bool emailTestAllowed;
   final List<Map<String, dynamic>> periods;
   final Future<Map<String, dynamic>> Function(int, String, Map<String, dynamic>) action;
   @override State<_RecurringXeroTestDialog> createState() => _RecurringXeroTestDialogState();
@@ -765,7 +766,8 @@ class _RecurringXeroTestDialog extends StatefulWidget {
 class _RecurringXeroTestDialogState extends State<_RecurringXeroTestDialog> {
   final _evidence = TextEditingController();
   late String _selected = widget.periods.first['periodIndex'].toString();
-  Map<String, dynamic>? _result, _preview;
+  Map<String, dynamic>? _result, _preview, _emailPreview, _emailResult;
+  bool _emailConfirmed = false;
   bool _busy = false, _confirmed = false, _mustCheck = false;
   String? _message;
   Map<String, dynamic> get _period => widget.periods.firstWhere((p) => p['periodIndex'].toString() == _selected);
@@ -776,6 +778,7 @@ class _RecurringXeroTestDialogState extends State<_RecurringXeroTestDialog> {
 
   void _reset(String value) => setState(() {
     _selected = value; _result = null; _preview = null; _confirmed = false;
+    _emailPreview = null; _emailResult = null; _emailConfirmed = false;
     _mustCheck = false; _message = null; _evidence.clear();
   });
   String _money(dynamic cents) {
@@ -830,6 +833,34 @@ class _RecurringXeroTestDialogState extends State<_RecurringXeroTestDialog> {
       });
     } finally { if (mounted) setState(() => _busy = false); }
   }
+  Future<void> _emailCall(String action) async {
+    if (_busy || !widget.emailTestAllowed || _status != 'POSTED') return;
+    final invoiceId = _period['invoiceId']?.toString();
+    if (invoiceId == null || invoiceId.isEmpty) return;
+    final body = <String, dynamic>{'invoiceId': invoiceId};
+    if (action == 'email-submit') {
+      if (!_emailConfirmed || _emailPreview == null) return;
+      body['emailApprovalHash'] = _emailPreview!['emailApprovalHash'];
+    }
+    setState(() { _busy = true; _message = null; });
+    try {
+      final result = await widget.action(int.parse(_selected), action, body);
+      if (!mounted) return;
+      if (result['invoiceId']?.toString() != invoiceId || result['testOnly'] != true) throw StateError('Unexpected test mail result');
+      final status = result['status']?.toString();
+      if (!['EMAIL_PREVIEW_ONLY', 'EMAIL_OUTBOX', 'EMAIL_NOT_QUEUED'].contains(status)) throw StateError('Unexpected test mail status');
+      setState(() {
+        _emailConfirmed = false;
+        if (status == 'EMAIL_PREVIEW_ONLY') { _emailPreview = result; _emailResult = null; }
+        else { _emailResult = result; _emailPreview = null; }
+      });
+    } catch (error) {
+      if (mounted) setState(() {
+        _emailConfirmed = false; _emailPreview = null;
+        _message = '${_friendly(error)}. Check the email status before further action; the same invoice uses the same durable email key.';
+      });
+    } finally { if (mounted) setState(() => _busy = false); }
+  }
   @override Widget build(BuildContext context) => PopScope(canPop: !_busy, child: AlertDialog(
     title: const Text('Recurring invoice — Xero test'),
     content: SizedBox(width: 560, child: SingleChildScrollView(child: Column(
@@ -871,6 +902,29 @@ class _RecurringXeroTestDialogState extends State<_RecurringXeroTestDialog> {
             title: const Text('I have independently verified the test organisation, customer, account, VAT classification and invoice amounts.')),
           FilledButton(onPressed: _busy || !_confirmed || _evidence.text.trim().isEmpty || _mustCheck ? null : () => _call('submit'),
             child: const Text('Submit to test Xero')),
+        ],
+        if (widget.emailTestAllowed && _status == 'POSTED') ...[
+          const Divider(),
+          const Text('Test invoice distribution (configured mailbox only; do not pay)'),
+          Wrap(spacing: 8, runSpacing: 8, children: [
+            OutlinedButton(onPressed: _busy ? null : () => _emailCall('email-preview'), child: const Text('Preview test email')),
+            OutlinedButton(onPressed: _busy ? null : () => _emailCall('email-status'), child: const Text('Check email status')),
+          ]),
+          if (_emailPreview != null) ...[
+            SelectableText('Test recipient: ${_emailPreview!['recipient']}'),
+            Text('Invoice: ${_emailPreview!['invoiceNumber']} | Total: ${_money(_emailPreview!['totalCents'])}'),
+            CheckboxListTile(contentPadding: EdgeInsets.zero, value: _emailConfirmed,
+              onChanged: _busy ? null : (v) => setState(() => _emailConfirmed = v == true),
+              title: const Text('I confirm this is an isolated test mailbox and test invoice.')),
+            FilledButton(onPressed: _busy || !_emailConfirmed ? null : () => _emailCall('email-submit'), child: const Text('Queue test email')),
+          ],
+          if (_emailResult?['status'] == 'EMAIL_NOT_QUEUED') const Text('No test email authorisation is visible.'),
+          if (_emailResult?['status'] == 'EMAIL_OUTBOX') ...[
+            SelectableText('Mail request: ${_emailResult!['requestId']}'),
+            SelectableText('Authorised test recipient: ${_emailResult!['recipient']}'),
+            Text('Mail status: ${_emailResult!['mailStatus']} | Attempts: ${_emailResult!['attempts']}'),
+            const Text('Provider acceptance does not prove delivery. Failed or uncertain test sends are not automatically replayed.'),
+          ],
         ],
         if (_busy) const LinearProgressIndicator(),
         if (_message != null) Text(_message!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
