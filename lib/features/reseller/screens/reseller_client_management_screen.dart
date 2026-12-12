@@ -133,6 +133,8 @@ class _ResellerClientManagementScreenState extends State<ResellerClientManagemen
           preview: (revision, body) => _service.previewRecurringBillingVat(id, revision, body),
           approve: (revision, body) => _service.approveRecurringBillingAgreement(id, revision, body),
           prepare: () => _service.prepareRecurringBillingPeriod(id),
+          createDraft: (index) => _service.createRecurringBillingDraft(id, index),
+          reloadAgreement: () => _service.recurringBillingAgreement(id),
         ));
     } catch (error) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(_friendly(error))));
@@ -578,10 +580,12 @@ class _RetailMappingReviewDialogState extends State<_RetailMappingReviewDialog> 
 
 class _RetailAgreementDialog extends StatefulWidget {
   const _RetailAgreementDialog({required this.agreement, required this.mapping,
-    required this.preview, required this.approve, required this.prepare});
+    required this.preview, required this.approve, required this.prepare,
+    required this.createDraft, required this.reloadAgreement});
   final Map<String, dynamic> agreement, mapping;
   final Future<Map<String, dynamic>> Function(int, Map<String, dynamic>) preview, approve;
-  final Future<Map<String, dynamic>> Function() prepare;
+  final Future<Map<String, dynamic>> Function() prepare, reloadAgreement;
+  final Future<Map<String, dynamic>> Function(int) createDraft;
   @override State<_RetailAgreementDialog> createState() => _RetailAgreementDialogState();
 }
 
@@ -619,13 +623,24 @@ class _RetailAgreementDialogState extends State<_RetailAgreementDialog> {
     if (!mounted) return;
     if (result['status'] != 'APPROVED_POSTING_DISABLED') throw StateError('Unexpected approval');
     setState(() { _agreement = {...result, 'taxTreatment': _tax}; _quote = null; _confirmed = false; });
+    final refreshed = await widget.reloadAgreement();
+    if (mounted) setState(() => _agreement = refreshed);
   });
   Future<void> _prepare() => _run(() async {
     if (!_approved) return;
     final result = await widget.prepare();
     if (!mounted) return;
-    if (result['status'] != 'PREPARED_NOT_POSTED') throw StateError('Unexpected period');
+    if (!['PREPARED_NOT_POSTED', 'DRAFT_CREATED'].contains(result['status'])) throw StateError('Unexpected period');
     setState(() => _period = result);
+  });
+  Future<void> _createDraft() => _run(() async {
+    final index = int.tryParse(_period?['periodIndex']?.toString() ?? '');
+    if (!_approved || _agreement['draftCreationAllowed'] != true || index == null ||
+        _period?['status'] != 'PREPARED_NOT_POSTED') return;
+    final result = await widget.createDraft(index);
+    if (!mounted) return;
+    if (result['status'] != 'DRAFT_CREATED' || result['invoiceId'] == null) throw StateError('Unexpected draft');
+    setState(() => _period = {..._period!, ...result});
   });
   String _money(dynamic cents) {
     final value = int.tryParse(cents.toString());
@@ -640,7 +655,7 @@ class _RetailAgreementDialogState extends State<_RetailAgreementDialog> {
   @override Widget build(BuildContext context) => PopScope(canPop: !_busy, child: AlertDialog(
     title: const Text('Recurring billing agreement'),
     content: SizedBox(width: 520, child: SingleChildScrollView(child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
-      const Text('Approval and preparation only. Invoice posting is disabled.'),
+      const Text('Local draft creation is available only when enabled and authorised. Issuance and external posting are disabled.'),
       const SizedBox(height: 12),
       Text('Agreement status: ${_agreement['status']}'),
       if (_approved) ...[
@@ -650,7 +665,13 @@ class _RetailAgreementDialogState extends State<_RetailAgreementDialog> {
         if (_agreement['approvedBy'] != null) Text('Approved by: ${_agreement['approvedBy']}'),
         const SizedBox(height: 12),
         FilledButton(onPressed: _busy ? null : _prepare, child: const Text('Prepare due period')),
-        if (_period != null) ...[const Text('Prepared — not posted'), _amounts(_period!)],
+        if (_period != null) ...[
+          Text(_period!['status'] == 'DRAFT_CREATED' ? 'Local draft created — not issued' : 'Prepared — not posted'),
+          _amounts(_period!),
+          if (_period!['invoiceId'] != null) Text('Invoice ID: ${_period!['invoiceId']}'),
+          if (_agreement['draftCreationAllowed'] == true && _period!['status'] == 'PREPARED_NOT_POSTED')
+            FilledButton(onPressed: _busy ? null : _createDraft, child: const Text('Create local draft invoice')),
+        ],
       ] else if (_canReview) ...[
         Text('Revision: $_revision | Customer: ${widget.mapping['partnerNumber']}'),
         Text('Product: ${widget.mapping['productId']}'),
