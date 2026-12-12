@@ -14,6 +14,12 @@ class ResellerPortalService {
       _postMap('/v2/reseller-portal/clients/${Uri.encodeComponent(tenantId)}/recurring-billing/proposals/$revisionId/verify-mapping', body);
   Future<Map<String, dynamic>> previewRecurringBillingVat(String tenantId, int revisionId, Map<String, dynamic> body) =>
       _postMap('/v2/reseller-portal/clients/${Uri.encodeComponent(tenantId)}/recurring-billing/proposals/$revisionId/vat-preview', body);
+  Future<Map<String, dynamic>> recurringBillingAgreement(String tenantId) =>
+      _map('/v2/reseller-portal/clients/${Uri.encodeComponent(tenantId)}/recurring-billing/agreement');
+  Future<Map<String, dynamic>> approveRecurringBillingAgreement(String tenantId, int revisionId, Map<String, dynamic> body) =>
+      _postMap('/v2/reseller-portal/clients/${Uri.encodeComponent(tenantId)}/recurring-billing/proposals/$revisionId/approve-agreement', body);
+  Future<Map<String, dynamic>> prepareRecurringBillingPeriod(String tenantId) =>
+      _postMap('/v2/reseller-portal/clients/${Uri.encodeComponent(tenantId)}/recurring-billing/agreement/prepare-next-period', const {});
   Future<Map<String, dynamic>> profile() => _map('/v2/reseller-portal/profile');
   Future<List<Map<String, dynamic>>> clients() => _list('/v2/reseller-portal/clients');
   Future<Map<String, dynamic>> createClient(Map<String, dynamic> body) =>

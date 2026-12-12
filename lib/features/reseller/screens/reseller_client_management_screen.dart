@@ -83,6 +83,8 @@ class _ResellerClientManagementScreenState extends State<ResellerClientManagemen
           TextButton.icon(onPressed: () => _retailBilling(client), icon: const Icon(Icons.receipt_long), label: const Text('Recurring billing terms')),
         if (mayInvoice && tenantStatus == 'ACTIVE' && client['billingResponsibility'] == 'RESELLER_TO_CLIENT' && client['primaryReseller'] == true)
           TextButton.icon(onPressed: () => _reviewRetailBilling(client), icon: const Icon(Icons.fact_check_outlined), label: const Text('Review billing mapping')),
+        if (mayInvoice && tenantStatus == 'ACTIVE' && client['billingResponsibility'] == 'RESELLER_TO_CLIENT' && client['primaryReseller'] == true)
+          TextButton.icon(onPressed: () => _agreementBilling(client), icon: const Icon(Icons.assignment_turned_in_outlined), label: const Text('Billing agreement')),
         const Text('Start support access from an active ticket.', style: TextStyle(fontSize: 12)),
       ]),
     ])));
@@ -113,6 +115,24 @@ class _ResellerClientManagementScreenState extends State<ResellerClientManagemen
           review: review,
           verify: (revision, body) => _service.verifyRecurringBillingMapping(id, revision, body),
           preview: (revision, body) => _service.previewRecurringBillingVat(id, revision, body),
+        ));
+    } catch (error) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(_friendly(error))));
+    }
+  }
+
+  Future<void> _agreementBilling(Map<String, dynamic> client) async {
+    final id = client['clientTenantId'].toString();
+    try {
+      final agreement = await _service.recurringBillingAgreement(id);
+      final mapping = await _service.recurringBillingMappingReview(id);
+      if (!mounted) return;
+      await showDialog<void>(context: context, barrierDismissible: false,
+        builder: (_) => _RetailAgreementDialog(
+          agreement: agreement, mapping: mapping,
+          preview: (revision, body) => _service.previewRecurringBillingVat(id, revision, body),
+          approve: (revision, body) => _service.approveRecurringBillingAgreement(id, revision, body),
+          prepare: () => _service.prepareRecurringBillingPeriod(id),
         ));
     } catch (error) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(_friendly(error))));
@@ -553,4 +573,105 @@ class _RetailMappingReviewDialogState extends State<_RetailMappingReviewDialog> 
           child: Text(_busy ? 'Verifying…' : 'Verify mapping'))],
     ));
   }
+}
+
+
+class _RetailAgreementDialog extends StatefulWidget {
+  const _RetailAgreementDialog({required this.agreement, required this.mapping,
+    required this.preview, required this.approve, required this.prepare});
+  final Map<String, dynamic> agreement, mapping;
+  final Future<Map<String, dynamic>> Function(int, Map<String, dynamic>) preview, approve;
+  final Future<Map<String, dynamic>> Function() prepare;
+  @override State<_RetailAgreementDialog> createState() => _RetailAgreementDialogState();
+}
+
+class _RetailAgreementDialogState extends State<_RetailAgreementDialog> {
+  final _evidence = TextEditingController();
+  late Map<String, dynamic> _agreement = Map.of(widget.agreement);
+  Map<String, dynamic>? _quote, _period;
+  String? _tax, _message;
+  bool _busy = false, _confirmed = false;
+  int? get _revision => int.tryParse(widget.mapping['revisionId'].toString());
+  bool get _approved => _agreement['status'] == 'APPROVED_POSTING_DISABLED';
+  bool get _canReview => _agreement['status'] == 'NOT_APPROVED' &&
+      widget.mapping['status'] == 'MAPPING_REVIEWED_NOT_ACTIVE' && _revision != null;
+  @override void dispose() { _evidence.dispose(); super.dispose(); }
+
+  Future<void> _run(Future<void> Function() operation) async {
+    if (_busy) return;
+    setState(() { _busy = true; _message = null; });
+    try { await operation(); }
+    catch (_) { if (mounted) setState(() => _message = 'Request failed. Check permission, agreement status, dates and current customer assignment. Reload before retrying an uncertain approval.'); }
+    finally { if (mounted) setState(() => _busy = false); }
+  }
+  Future<void> _preview() => _run(() async {
+    if (!_canReview || _tax == null) return;
+    setState(() { _quote = null; _confirmed = false; });
+    final result = await widget.preview(_revision!, {'periodIndex': 0, 'taxTreatment': _tax});
+    if (!mounted) return;
+    if (result['status'] != 'INDICATIVE_PREVIEW_ONLY' || result['taxTreatment'] != _tax ||
+        int.tryParse(result['revisionId'].toString()) != _revision) throw StateError('Unexpected preview');
+    setState(() => _quote = result);
+  });
+  Future<void> _approve() => _run(() async {
+    if (!_canReview || _quote == null || !_confirmed || _tax == null || _evidence.text.trim().isEmpty || _evidence.text.trim().length > 255) return;
+    final result = await widget.approve(_revision!, {'taxTreatment': _tax, 'evidenceReference': _evidence.text.trim()});
+    if (!mounted) return;
+    if (result['status'] != 'APPROVED_POSTING_DISABLED') throw StateError('Unexpected approval');
+    setState(() { _agreement = {...result, 'taxTreatment': _tax}; _quote = null; _confirmed = false; });
+  });
+  Future<void> _prepare() => _run(() async {
+    if (!_approved) return;
+    final result = await widget.prepare();
+    if (!mounted) return;
+    if (result['status'] != 'PREPARED_NOT_POSTED') throw StateError('Unexpected period');
+    setState(() => _period = result);
+  });
+  String _money(dynamic cents) {
+    final value = int.tryParse(cents.toString());
+    return value == null ? '—' : 'R${(value / 100).toStringAsFixed(2)}';
+  }
+  Widget _amounts(Map<String, dynamic> row) => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+    Text('Period: ${row['periodStart']} to ${row['periodEnd']}'),
+    Text('Indicative invoice date: ${row['invoiceDate'] ?? row['illustrativeInvoiceDate']}'),
+    Text('Indicative due date: ${row['dueDate'] ?? row['illustrativeDueDate']}'),
+    Text('Net: ${_money(row['netCents'])} | VAT: ${_money(row['taxCents'])} | Total: ${_money(row['totalCents'])}'),
+  ]);
+  @override Widget build(BuildContext context) => PopScope(canPop: !_busy, child: AlertDialog(
+    title: const Text('Recurring billing agreement'),
+    content: SizedBox(width: 520, child: SingleChildScrollView(child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+      const Text('Approval and preparation only. Invoice posting is disabled.'),
+      const SizedBox(height: 12),
+      Text('Agreement status: ${_agreement['status']}'),
+      if (_approved) ...[
+        Text('Approved revision: ${_agreement['revisionId']}'),
+        Text('Effective from: ${_agreement['effectiveFrom']}'),
+        Text('VAT treatment: ${_agreement['taxTreatment']}'),
+        if (_agreement['approvedBy'] != null) Text('Approved by: ${_agreement['approvedBy']}'),
+        const SizedBox(height: 12),
+        FilledButton(onPressed: _busy ? null : _prepare, child: const Text('Prepare due period')),
+        if (_period != null) ...[const Text('Prepared — not posted'), _amounts(_period!)],
+      ] else if (_canReview) ...[
+        Text('Revision: $_revision | Customer: ${widget.mapping['partnerNumber']}'),
+        Text('Product: ${widget.mapping['productId']}'),
+        Text('Description: ${widget.mapping['description']}'),
+        Text('Start: ${widget.mapping['firstPeriodStart']} | ${widget.mapping['cycle']}'),
+        Text('Price: ${_money(widget.mapping['priceCents'])} | Terms: ${widget.mapping['paymentTermsDays']} days'),
+        Text('Author: ${widget.mapping['createdBy']} | Reviewer: ${widget.mapping['verifiedBy']}'),
+        DropdownButtonFormField<String>(value: _tax, decoration: const InputDecoration(labelText: 'Approved VAT treatment'),
+          items: ['STANDARD', 'ZERO_RATED', 'EXEMPT', 'NO_TAX'].map((v) => DropdownMenuItem(value: v, child: Text(v))).toList(),
+          onChanged: _busy ? null : (v) => setState(() { _tax = v; _quote = null; _confirmed = false; })),
+        TextField(controller: _evidence, enabled: !_busy, maxLength: 255, decoration: const InputDecoration(labelText: 'Approval evidence reference'), onChanged: (_) => setState(() => _confirmed = false)),
+        OutlinedButton(onPressed: _busy || _tax == null ? null : _preview, child: const Text('Preview first period')),
+        if (_quote != null) ...[
+          _amounts(_quote!),
+          CheckboxListTile(contentPadding: EdgeInsets.zero, value: _confirmed, onChanged: _busy ? null : (v) => setState(() => _confirmed = v == true), title: const Text('I independently approve these terms and VAT treatment.')),
+          FilledButton(onPressed: _busy || !_confirmed || _evidence.text.trim().isEmpty ? null : _approve, child: const Text('Approve agreement')),
+        ],
+      ] else const Text('A current independently reviewed proposal is required, or this agreement status is not supported.'),
+      if (_busy) const LinearProgressIndicator(),
+      if (_message != null) Text(_message!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+    ]))),
+    actions: [TextButton(onPressed: _busy ? null : () => Navigator.pop(context), child: const Text('Close'))],
+  ));
 }
