@@ -24,6 +24,12 @@ class ResellerPortalService {
       _postMap('/v2/reseller-portal/clients/${Uri.encodeComponent(tenantId)}/recurring-billing/agreement/periods/$periodIndex/create-draft', const {});
   Future<Map<String, dynamic>> issueRecurringBillingLocal(String tenantId, int periodIndex, Map<String, dynamic> body) =>
       _postMap('/v2/reseller-portal/clients/${Uri.encodeComponent(tenantId)}/recurring-billing/agreement/periods/$periodIndex/issue-local', body);
+  Future<Map<String, dynamic>> recurringXeroAction(String tenantId, int periodIndex, String action, Map<String, dynamic> body) {
+    if (!const ['preview', 'submit', 'status', 'reconcile'].contains(action)) {
+      throw ArgumentError('Unsupported recurring Xero action');
+    }
+    return _postMap('/v2/reseller-portal/clients/${Uri.encodeComponent(tenantId)}/recurring-billing/agreement/periods/$periodIndex/xero-$action', body);
+  }
   Future<Map<String, dynamic>> profile() => _map('/v2/reseller-portal/profile');
   Future<List<Map<String, dynamic>>> clients() => _list('/v2/reseller-portal/clients');
   Future<Map<String, dynamic>> createClient(Map<String, dynamic> body) =>

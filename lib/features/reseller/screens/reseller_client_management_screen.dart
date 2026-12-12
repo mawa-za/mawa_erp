@@ -136,6 +136,7 @@ class _ResellerClientManagementScreenState extends State<ResellerClientManagemen
           createDraft: (index) => _service.createRecurringBillingDraft(id, index),
           issueLocal: (index, body) => _service.issueRecurringBillingLocal(id, index, body),
           reloadAgreement: () => _service.recurringBillingAgreement(id),
+          xeroAction: (index, action, body) => _service.recurringXeroAction(id, index, action, body),
         ));
     } catch (error) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(_friendly(error))));
@@ -582,12 +583,13 @@ class _RetailMappingReviewDialogState extends State<_RetailMappingReviewDialog> 
 class _RetailAgreementDialog extends StatefulWidget {
   const _RetailAgreementDialog({required this.agreement, required this.mapping,
     required this.preview, required this.approve, required this.prepare,
-    required this.createDraft, required this.issueLocal, required this.reloadAgreement});
+    required this.createDraft, required this.issueLocal, required this.reloadAgreement, required this.xeroAction});
   final Map<String, dynamic> agreement, mapping;
   final Future<Map<String, dynamic>> Function(int, Map<String, dynamic>) preview, approve;
   final Future<Map<String, dynamic>> Function() prepare, reloadAgreement;
   final Future<Map<String, dynamic>> Function(int) createDraft;
   final Future<Map<String, dynamic>> Function(int, Map<String, dynamic>) issueLocal;
+  final Future<Map<String, dynamic>> Function(int, String, Map<String, dynamic>) xeroAction;
   @override State<_RetailAgreementDialog> createState() => _RetailAgreementDialogState();
 }
 
@@ -667,6 +669,22 @@ class _RetailAgreementDialogState extends State<_RetailAgreementDialog> {
     final refreshed = await widget.reloadAgreement();
     if (mounted) setState(() => _agreement = refreshed);
   });
+  Future<void> _openXero() => _run(() async {
+    final data = await widget.reloadAgreement();
+    if (!mounted) return;
+    setState(() => _agreement = data);
+    if (data['xeroTestAllowed'] != true || data['xeroEligiblePeriods'] is! List) return;
+    final periods = (data['xeroEligiblePeriods'] as List).whereType<Map>().map((p) => Map<String, dynamic>.from(p)).toList();
+    if (periods.isEmpty) {
+      setState(() => _message = 'No eligible same-day issued standard-VAT periods.');
+      return;
+    }
+    await showDialog<void>(context: context, barrierDismissible: false,
+      builder: (_) => _RecurringXeroTestDialog(periods: periods, action: widget.xeroAction));
+    if (!mounted) return;
+    final refreshed = await widget.reloadAgreement();
+    if (mounted) setState(() => _agreement = refreshed);
+  });
   String _money(dynamic cents) {
     final value = int.tryParse(cents.toString());
     return value == null ? '—' : 'R${(value / 100).toStringAsFixed(2)}';
@@ -682,7 +700,7 @@ class _RetailAgreementDialogState extends State<_RetailAgreementDialog> {
   @override Widget build(BuildContext context) => PopScope(canPop: !_busy, child: AlertDialog(
     title: const Text('Recurring billing agreement'),
     content: SizedBox(width: 520, child: SingleChildScrollView(child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
-      const Text('Local draft creation and test issuance require separate authorisation. External posting, email and payments remain disabled.'),
+      const Text('Local draft creation and test issuance require separate authorisation. Xero test posting is separately restricted; email, credits and payments remain disabled.'),
       const SizedBox(height: 12),
       Text('Agreement status: ${_agreement['status']}'),
       if (_approved) ...[
@@ -692,10 +710,12 @@ class _RetailAgreementDialogState extends State<_RetailAgreementDialog> {
         if (_agreement['approvedBy'] != null) Text('Approved by: ${_agreement['approvedBy']}'),
         if (_agreement['lastLocalIssue'] is Map)
           Text('Last locally issued invoice: ${_agreement['lastLocalIssue']['invoiceId']}'),
+        if (_agreement['xeroTestAllowed'] == true)
+          OutlinedButton(onPressed: _busy ? null : _openXero, child: const Text('Xero test posting and reconciliation')),
         const SizedBox(height: 12),
         FilledButton(onPressed: _busy ? null : _prepare, child: const Text('Prepare due period')),
         if (_period != null) ...[
-          Text(_period!['status'] == 'LOCAL_ISSUED' ? 'Locally issued — external posting disabled' :
+          Text(_period!['status'] == 'LOCAL_ISSUED' ? 'Locally issued — Xero test posting is separate' :
             _period!['status'] == 'DRAFT_CREATED' ? 'Local draft created — not issued' : 'Prepared — not posted'),
           _amounts(_period!),
           if (_period!['invoiceId'] != null) Text('Invoice ID: ${_period!['invoiceId']}'),
@@ -729,6 +749,133 @@ class _RetailAgreementDialogState extends State<_RetailAgreementDialog> {
       if (_busy) const LinearProgressIndicator(),
       if (_message != null) Text(_message!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
     ]))),
+    actions: [TextButton(onPressed: _busy ? null : () => Navigator.pop(context), child: const Text('Close'))],
+  ));
+}
+
+
+/// Separate interactive test posting. Never retries a financial POST automatically.
+class _RecurringXeroTestDialog extends StatefulWidget {
+  const _RecurringXeroTestDialog({required this.periods, required this.action});
+  final List<Map<String, dynamic>> periods;
+  final Future<Map<String, dynamic>> Function(int, String, Map<String, dynamic>) action;
+  @override State<_RecurringXeroTestDialog> createState() => _RecurringXeroTestDialogState();
+}
+
+class _RecurringXeroTestDialogState extends State<_RecurringXeroTestDialog> {
+  final _evidence = TextEditingController();
+  late String _selected = widget.periods.first['periodIndex'].toString();
+  Map<String, dynamic>? _result, _preview;
+  bool _busy = false, _confirmed = false, _mustCheck = false;
+  String? _message;
+  Map<String, dynamic> get _period => widget.periods.firstWhere((p) => p['periodIndex'].toString() == _selected);
+  String get _status => (_result?['status'] ?? _period['xeroStatus'] ?? 'NOT_RESERVED').toString();
+  bool get _pending => ['RESERVED', 'RECONCILIATION_REQUIRED'].contains(_status);
+  bool get _notReserved => _status == 'NOT_RESERVED' || _status == 'PREVIEW_ONLY';
+  @override void dispose() { _evidence.dispose(); super.dispose(); }
+
+  void _reset(String value) => setState(() {
+    _selected = value; _result = null; _preview = null; _confirmed = false;
+    _mustCheck = false; _message = null; _evidence.clear();
+  });
+  String _money(dynamic cents) {
+    final n = int.tryParse(cents.toString());
+    return n == null ? '—' : 'R${(n / 100).toStringAsFixed(2)}';
+  }
+  Future<void> _call(String action) async {
+    if (_busy) return;
+    if (action == 'preview' && (!_notReserved || _mustCheck)) return;
+    if (action == 'reconcile' && !_pending) return;
+    if (action == 'submit' && (_mustCheck || !_confirmed || _preview == null || _evidence.text.trim().isEmpty || !_notReserved)) return;
+    final index = int.parse(_selected);
+    final invoiceId = _period['invoiceId']?.toString();
+    if (invoiceId == null || invoiceId.isEmpty) return;
+    final body = <String, dynamic>{'invoiceId': invoiceId};
+    if (action == 'submit') {
+      body['approvalHash'] = _preview!['approvalHash'];
+      body['evidenceReference'] = _evidence.text.trim();
+    }
+    setState(() { _busy = true; _message = null; });
+    try {
+      if (action == 'submit') {
+        final confirmed = await showDialog<bool>(context: context, builder: (context) => AlertDialog(
+          title: const Text('Create authorised invoice in test Xero?'),
+          content: const Text('This sends a financial invoice to the explicitly selected test organisation. An uncertain response requires reconciliation, not resubmission. No email, credit note or payment release is authorised.'),
+          actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+            FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Submit test invoice'))],
+        ));
+        if (!mounted || confirmed != true) return;
+      }
+      if (action == 'preview' || action == 'submit' || action == 'status') {
+        setState(() { _preview = null; _confirmed = false; });
+      }
+      final result = await widget.action(index, action, body);
+      if (!mounted) return;
+      if (result['invoiceId']?.toString() != invoiceId || result['testOnly'] != true) throw StateError('Unexpected posting result');
+      final status = result['status']?.toString();
+      if (!['NOT_RESERVED', 'PREVIEW_ONLY', 'RESERVED', 'RECONCILIATION_REQUIRED', 'POSTED'].contains(status)) throw StateError('Unexpected posting status');
+      setState(() {
+        _result = result;
+        _preview = status == 'PREVIEW_ONLY' && action == 'preview' ? result : null;
+        _confirmed = false;
+        _mustCheck = false;
+        if (status == 'POSTED') _evidence.clear();
+        if (status == 'NOT_RESERVED') _message = 'No committed reservation is visible. Preview again before any deliberate submission; do not assume an earlier request has finished.';
+      });
+    } catch (error) {
+      if (mounted) setState(() {
+        _preview = null; _confirmed = false;
+        if (action == 'submit' || action == 'reconcile' || action == 'status') _mustCheck = true;
+        _message = '${_friendly(error)}. Check posting status before any further submission.';
+      });
+    } finally { if (mounted) setState(() => _busy = false); }
+  }
+  @override Widget build(BuildContext context) => PopScope(canPop: !_busy, child: AlertDialog(
+    title: const Text('Recurring invoice — Xero test'),
+    content: SizedBox(width: 560, child: SingleChildScrollView(child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+        const Text('Only approved, same-day issued standard-VAT invoices for an explicitly allowed test organisation. No automatic replay.'),
+        const SizedBox(height: 12),
+        DropdownButtonFormField<String>(value: _selected, isExpanded: true,
+          decoration: const InputDecoration(labelText: 'Issued billing period'),
+          items: widget.periods.map((p) => DropdownMenuItem(value: p['periodIndex'].toString(),
+            child: Text('${p['periodStart']} – ${p['periodEnd']}', overflow: TextOverflow.ellipsis))).toList(),
+          onChanged: _busy ? null : (value) { if (value != null) _reset(value); }),
+        const SizedBox(height: 8),
+        Text('MAWA invoice ID: ${_period['invoiceId']}'),
+        Text('Posting status: $_status'),
+        if (_result?['xeroInvoiceId'] != null) SelectableText('Xero invoice ID: ${_result!['xeroInvoiceId']}'),
+        if (_result?['outcome'] != null) Text('Outcome: ${_result!['outcome']}'),
+        if (_result?['reconciliationResult'] != null) Text('Reconciliation: ${_result!['reconciliationResult']}'),
+        Wrap(spacing: 8, runSpacing: 8, children: [
+          OutlinedButton(onPressed: _busy ? null : () => _call('status'), child: const Text('Check status')),
+          OutlinedButton(onPressed: _busy || !_notReserved || _mustCheck ? null : () => _call('preview'), child: const Text('Preview Xero invoice')),
+          if (_pending) FilledButton(onPressed: _busy ? null : () => _call('reconcile'), child: const Text('Check existing Xero invoice')),
+        ]),
+        if (_preview != null) ...[
+          const Divider(),
+          SelectableText('Xero organisation: ${_preview!['organisationId']}'),
+          SelectableText('Revenue account: ${_preview!['accountCode']} (${_preview!['accountId']})'),
+          Text('VAT type: ${_preview!['taxType']} | Rate: ${_preview!['vatRatePercent']}%'),
+          Text('Customer: ${_preview!['partnerNumber']}'),
+          SelectableText('Xero contact: ${_preview!['contactId']}'),
+          Text('Invoice: ${_preview!['invoiceNumber']} | Date: ${_preview!['invoiceDate']} | Due: ${_preview!['dueDate']}'),
+          Text('Description: ${_preview!['description']}'),
+          Text('Net: ${_money(_preview!['netCents'])} | VAT: ${_money(_preview!['taxCents'])} | Total: ${_money(_preview!['totalCents'])}'),
+          const Text('ZAR • Exclusive • AUTHORISED in Xero'),
+          TextField(controller: _evidence, enabled: !_busy, maxLength: 255,
+            decoration: const InputDecoration(labelText: 'Independent posting evidence'),
+            onChanged: (_) => setState(() => _confirmed = false)),
+          CheckboxListTile(contentPadding: EdgeInsets.zero, value: _confirmed,
+            onChanged: _busy ? null : (v) => setState(() => _confirmed = v == true),
+            title: const Text('I have independently verified the test organisation, customer, account, VAT classification and invoice amounts.')),
+          FilledButton(onPressed: _busy || !_confirmed || _evidence.text.trim().isEmpty || _mustCheck ? null : () => _call('submit'),
+            child: const Text('Submit to test Xero')),
+        ],
+        if (_busy) const LinearProgressIndicator(),
+        if (_message != null) Text(_message!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+      ],
+    ))),
     actions: [TextButton(onPressed: _busy ? null : () => Navigator.pop(context), child: const Text('Close'))],
   ));
 }
