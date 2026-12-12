@@ -651,14 +651,16 @@ class _RetailAgreementDialogState extends State<_RetailAgreementDialog> {
     final evidence = _issueEvidence.text.trim();
     if (!_approved || _agreement['localIssueAllowed'] != true || index == null || invoiceId == null ||
         _period?['status'] != 'DRAFT_CREATED' || evidence.isEmpty || evidence.length > 255) return;
+    final actualDate = _agreement['issuanceBusinessDate']?.toString();
+    if (actualDate == null) throw StateError('Reload agreement for issuance business date');
     final confirmed = await showDialog<bool>(context: context, builder: (context) => AlertDialog(
       title: const Text('Issue local test invoice?'),
-      content: const Text('This marks the invoice issued in ERP and closes this period. Xero, email and payments remain disabled. Use only in an isolated test tenant.'),
+      content: Text('Actual invoice date: $actualDate. Payment terms run from this date; the service period remains unchanged. Historical periods require an enabled test tenant and unchanged VAT policy. Xero, email and payments remain disabled.'),
       actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
         FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Issue locally'))],
     ));
     if (!mounted || confirmed != true) return;
-    final result = await widget.issueLocal(index, {'invoiceId': invoiceId, 'evidenceReference': evidence});
+    final result = await widget.issueLocal(index, {'invoiceId': invoiceId, 'evidenceReference': evidence, 'confirmedIssueDate': actualDate});
     if (!mounted) return;
     if (result['status'] != 'LOCAL_ISSUED' || result['invoiceId']?.toString() != invoiceId) throw StateError('Unexpected issuance');
     setState(() { _period = {..._period!, ...result}; _issueEvidence.clear(); });
@@ -673,6 +675,8 @@ class _RetailAgreementDialogState extends State<_RetailAgreementDialog> {
     Text('Period: ${row['periodStart']} to ${row['periodEnd']}'),
     Text('Indicative invoice date: ${row['invoiceDate'] ?? row['illustrativeInvoiceDate']}'),
     Text('Indicative due date: ${row['dueDate'] ?? row['illustrativeDueDate']}'),
+    if (row['actualInvoiceDate'] != null) Text('Actual invoice date: ${row['actualInvoiceDate']}'),
+    if (row['actualDueDate'] != null) Text('Actual due date: ${row['actualDueDate']}'),
     Text('Net: ${_money(row['netCents'])} | VAT: ${_money(row['taxCents'])} | Total: ${_money(row['totalCents'])}'),
   ]);
   @override Widget build(BuildContext context) => PopScope(canPop: !_busy, child: AlertDialog(
