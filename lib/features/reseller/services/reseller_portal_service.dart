@@ -22,6 +22,8 @@ class ResellerPortalService {
       _postMap('/v2/reseller-portal/clients/${Uri.encodeComponent(tenantId)}/recurring-billing/agreement/prepare-next-period', const {});
   Future<Map<String, dynamic>> createRecurringBillingDraft(String tenantId, int periodIndex) =>
       _postMap('/v2/reseller-portal/clients/${Uri.encodeComponent(tenantId)}/recurring-billing/agreement/periods/$periodIndex/create-draft', const {});
+  Future<Map<String, dynamic>> issueRecurringBillingLocal(String tenantId, int periodIndex, Map<String, dynamic> body) =>
+      _postMap('/v2/reseller-portal/clients/${Uri.encodeComponent(tenantId)}/recurring-billing/agreement/periods/$periodIndex/issue-local', body);
   Future<Map<String, dynamic>> profile() => _map('/v2/reseller-portal/profile');
   Future<List<Map<String, dynamic>>> clients() => _list('/v2/reseller-portal/clients');
   Future<Map<String, dynamic>> createClient(Map<String, dynamic> body) =>

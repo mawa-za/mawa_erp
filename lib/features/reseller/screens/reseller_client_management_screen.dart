@@ -134,6 +134,7 @@ class _ResellerClientManagementScreenState extends State<ResellerClientManagemen
           approve: (revision, body) => _service.approveRecurringBillingAgreement(id, revision, body),
           prepare: () => _service.prepareRecurringBillingPeriod(id),
           createDraft: (index) => _service.createRecurringBillingDraft(id, index),
+          issueLocal: (index, body) => _service.issueRecurringBillingLocal(id, index, body),
           reloadAgreement: () => _service.recurringBillingAgreement(id),
         ));
     } catch (error) {
@@ -581,16 +582,18 @@ class _RetailMappingReviewDialogState extends State<_RetailMappingReviewDialog> 
 class _RetailAgreementDialog extends StatefulWidget {
   const _RetailAgreementDialog({required this.agreement, required this.mapping,
     required this.preview, required this.approve, required this.prepare,
-    required this.createDraft, required this.reloadAgreement});
+    required this.createDraft, required this.issueLocal, required this.reloadAgreement});
   final Map<String, dynamic> agreement, mapping;
   final Future<Map<String, dynamic>> Function(int, Map<String, dynamic>) preview, approve;
   final Future<Map<String, dynamic>> Function() prepare, reloadAgreement;
   final Future<Map<String, dynamic>> Function(int) createDraft;
+  final Future<Map<String, dynamic>> Function(int, Map<String, dynamic>) issueLocal;
   @override State<_RetailAgreementDialog> createState() => _RetailAgreementDialogState();
 }
 
 class _RetailAgreementDialogState extends State<_RetailAgreementDialog> {
   final _evidence = TextEditingController();
+  final _issueEvidence = TextEditingController();
   late Map<String, dynamic> _agreement = Map.of(widget.agreement);
   Map<String, dynamic>? _quote, _period;
   String? _tax, _message;
@@ -599,7 +602,7 @@ class _RetailAgreementDialogState extends State<_RetailAgreementDialog> {
   bool get _approved => _agreement['status'] == 'APPROVED_POSTING_DISABLED';
   bool get _canReview => _agreement['status'] == 'NOT_APPROVED' &&
       widget.mapping['status'] == 'MAPPING_REVIEWED_NOT_ACTIVE' && _revision != null;
-  @override void dispose() { _evidence.dispose(); super.dispose(); }
+  @override void dispose() { _evidence.dispose(); _issueEvidence.dispose(); super.dispose(); }
 
   Future<void> _run(Future<void> Function() operation) async {
     if (_busy) return;
@@ -631,7 +634,7 @@ class _RetailAgreementDialogState extends State<_RetailAgreementDialog> {
     final result = await widget.prepare();
     if (!mounted) return;
     if (!['PREPARED_NOT_POSTED', 'DRAFT_CREATED'].contains(result['status'])) throw StateError('Unexpected period');
-    setState(() => _period = result);
+    setState(() { _period = result; _issueEvidence.clear(); });
   });
   Future<void> _createDraft() => _run(() async {
     final index = int.tryParse(_period?['periodIndex']?.toString() ?? '');
@@ -641,6 +644,26 @@ class _RetailAgreementDialogState extends State<_RetailAgreementDialog> {
     if (!mounted) return;
     if (result['status'] != 'DRAFT_CREATED' || result['invoiceId'] == null) throw StateError('Unexpected draft');
     setState(() => _period = {..._period!, ...result});
+  });
+  Future<void> _issueLocal() => _run(() async {
+    final index = int.tryParse(_period?['periodIndex']?.toString() ?? '');
+    final invoiceId = _period?['invoiceId']?.toString();
+    final evidence = _issueEvidence.text.trim();
+    if (!_approved || _agreement['localIssueAllowed'] != true || index == null || invoiceId == null ||
+        _period?['status'] != 'DRAFT_CREATED' || evidence.isEmpty || evidence.length > 255) return;
+    final confirmed = await showDialog<bool>(context: context, builder: (context) => AlertDialog(
+      title: const Text('Issue local test invoice?'),
+      content: const Text('This marks the invoice issued in ERP and closes this period. Xero, email and payments remain disabled. Use only in an isolated test tenant.'),
+      actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+        FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Issue locally'))],
+    ));
+    if (!mounted || confirmed != true) return;
+    final result = await widget.issueLocal(index, {'invoiceId': invoiceId, 'evidenceReference': evidence});
+    if (!mounted) return;
+    if (result['status'] != 'LOCAL_ISSUED' || result['invoiceId']?.toString() != invoiceId) throw StateError('Unexpected issuance');
+    setState(() { _period = {..._period!, ...result}; _issueEvidence.clear(); });
+    final refreshed = await widget.reloadAgreement();
+    if (mounted) setState(() => _agreement = refreshed);
   });
   String _money(dynamic cents) {
     final value = int.tryParse(cents.toString());
@@ -655,7 +678,7 @@ class _RetailAgreementDialogState extends State<_RetailAgreementDialog> {
   @override Widget build(BuildContext context) => PopScope(canPop: !_busy, child: AlertDialog(
     title: const Text('Recurring billing agreement'),
     content: SizedBox(width: 520, child: SingleChildScrollView(child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
-      const Text('Local draft creation is available only when enabled and authorised. Issuance and external posting are disabled.'),
+      const Text('Local draft creation and test issuance require separate authorisation. External posting, email and payments remain disabled.'),
       const SizedBox(height: 12),
       Text('Agreement status: ${_agreement['status']}'),
       if (_approved) ...[
@@ -663,14 +686,23 @@ class _RetailAgreementDialogState extends State<_RetailAgreementDialog> {
         Text('Effective from: ${_agreement['effectiveFrom']}'),
         Text('VAT treatment: ${_agreement['taxTreatment']}'),
         if (_agreement['approvedBy'] != null) Text('Approved by: ${_agreement['approvedBy']}'),
+        if (_agreement['lastLocalIssue'] is Map)
+          Text('Last locally issued invoice: ${_agreement['lastLocalIssue']['invoiceId']}'),
         const SizedBox(height: 12),
         FilledButton(onPressed: _busy ? null : _prepare, child: const Text('Prepare due period')),
         if (_period != null) ...[
-          Text(_period!['status'] == 'DRAFT_CREATED' ? 'Local draft created — not issued' : 'Prepared — not posted'),
+          Text(_period!['status'] == 'LOCAL_ISSUED' ? 'Locally issued — external posting disabled' :
+            _period!['status'] == 'DRAFT_CREATED' ? 'Local draft created — not issued' : 'Prepared — not posted'),
           _amounts(_period!),
           if (_period!['invoiceId'] != null) Text('Invoice ID: ${_period!['invoiceId']}'),
           if (_agreement['draftCreationAllowed'] == true && _period!['status'] == 'PREPARED_NOT_POSTED')
             FilledButton(onPressed: _busy ? null : _createDraft, child: const Text('Create local draft invoice')),
+          if (_agreement['localIssueAllowed'] == true && _period!['status'] == 'DRAFT_CREATED') ...[
+            TextField(controller: _issueEvidence, enabled: !_busy, maxLength: 255,
+              decoration: const InputDecoration(labelText: 'Local issuance evidence'), onChanged: (_) => setState(() {})),
+            FilledButton(onPressed: _busy || _issueEvidence.text.trim().isEmpty ? null : _issueLocal,
+              child: const Text('Issue local test invoice')),
+          ],
         ],
       ] else if (_canReview) ...[
         Text('Revision: $_revision | Customer: ${widget.mapping['partnerNumber']}'),
