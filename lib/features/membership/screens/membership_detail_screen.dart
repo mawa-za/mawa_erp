@@ -328,6 +328,42 @@ class _MembershipDetailScreenState extends State<MembershipDetailScreen> {
     } finally { reasonController.dispose(); }
   }
 
+  Future<void> _requestDependentTombstoneEligibility(Dependent dependent) async {
+    final reasonController = TextEditingController();
+    final name = _dependentPartners[dependent.dependentPartnerId]?.fullName ?? dependent.fullName;
+    final confirmed = await showDialog<bool>(context: context,
+      builder: (context) => StatefulBuilder(builder: (context, update) => AlertDialog(
+        title: const Text('Request Tombstone Eligibility'),
+        content: SizedBox(width: 470, child: Column(mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text('Request approval to mark $name eligible for Tombstone claims on this membership.'),
+          const SizedBox(height: 8),
+          const Text('This is separate from the waiting-period override. Eligibility is not active until final approval; normal claim checks still apply.'),
+          const SizedBox(height: 16),
+          TextField(controller: reasonController, maxLines: 3, onChanged: (_) => update(() {}),
+            decoration: const InputDecoration(labelText: 'Reason for Tombstone eligibility *', border: OutlineInputBorder())),
+        ])),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('CANCEL')),
+          FilledButton(onPressed: reasonController.text.trim().isEmpty ? null : () => Navigator.pop(context, true),
+            child: const Text('SUBMIT FOR APPROVAL')),
+        ],
+      )),
+    );
+    if (confirmed != true) { reasonController.dispose(); return; }
+    try {
+      await MembershipService().requestDependentTombstoneEligibility(
+        widget.membershipId, dependent.id, reasonController.text.trim());
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('Dependent Tombstone eligibility submitted for manual approval')));
+      _fetchData();
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(friendlyErrorMessage(e)), backgroundColor: Colors.red));
+    } finally { reasonController.dispose(); }
+  }
+
   Future<void> _removeDependent(Dependent dependent) async {
     final reasonController = TextEditingController();
     final confirmed = await showDialog<bool>(
@@ -2172,6 +2208,8 @@ class _MembershipDetailScreenState extends State<MembershipDetailScreen> {
                       _buildProfileRow(Icons.cake_outlined, 'Birth Date', AppDateUtils.displayDate(partner?.birthDate ?? dependent.birthDate)),
                       _buildProfileRow(Icons.person_add_alt_1_outlined, 'Date Added', _formatDependentDate(dependent.createdAt)),
                       _buildProfileRow(Icons.event_available_outlined, 'Effective Date', _formatDependentDate(dependent.effectiveFrom)),
+                      _buildProfileRow(Icons.account_balance_outlined, 'Tombstone Eligible',
+                        dependent.tombstoneEligible ? 'Yes — approved' : 'No — approval required'),
                       if (isDeceased)
                         _buildProfileRow(Icons.event_busy_outlined, 'Deceased Date', dependent.deceasedDate ?? 'Recorded from claim'),
                       if (dependent.statusReason != null && dependent.statusReason!.isNotEmpty)
@@ -2202,6 +2240,14 @@ class _MembershipDetailScreenState extends State<MembershipDetailScreen> {
                               onPressed: () => _requestHistoricDependentDeceased(dependent),
                               icon: const Icon(Icons.event_busy_outlined, size: 16),
                               label: const Text('MARK DECEASED', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11)),
+                            ),
+                          if (!dependent.tombstoneEligible &&
+                              (dependent.membershipStatus == 'ACTIVE' || isDeceased) &&
+                              !_isLapsedMembership && !_isMergedMembership)
+                            TextButton.icon(
+                              onPressed: () => _requestDependentTombstoneEligibility(dependent),
+                              icon: const Icon(Icons.account_balance_outlined, size: 16),
+                              label: const Text('MAKE TOMBSTONE ELIGIBLE', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11)),
                             ),
                           if (awaitingDependentEligibility && !_isLapsedMembership && !_isMergedMembership)
                             TextButton.icon(

@@ -41,6 +41,7 @@ class Dependent {
   final String? effectiveFrom;
   final String? effectiveTo;
   final String? statusReason;
+  final bool tombstoneEligible;
   
   // Enriched fields for UI
   final String firstName;
@@ -69,6 +70,7 @@ class Dependent {
     this.effectiveFrom,
     this.effectiveTo,
     this.statusReason,
+    this.tombstoneEligible = false,
     this.firstName = '',
     this.lastName = '',
     this.number = '',
@@ -177,6 +179,7 @@ class Dependent {
       effectiveFrom: parseDate(json['effectiveFrom']),
       effectiveTo: parseDate(json['effectiveTo']),
       statusReason: json['statusReason']?.toString(),
+      tombstoneEligible: json['tombstoneEligible'] == true,
       firstName: fName,
       lastName: lName,
       number: (json['number'] ?? json['partnerNo'] ?? json['partnerNumber'] ?? 
@@ -206,6 +209,7 @@ class Dependent {
       'effectiveFrom': effectiveFrom,
       'effectiveTo': effectiveTo,
       'statusReason': statusReason,
+      'tombstoneEligible': tombstoneEligible,
       'firstName': firstName,
       'lastName': lastName,
       'number': number,

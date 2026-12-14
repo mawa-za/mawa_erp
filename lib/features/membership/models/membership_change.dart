@@ -113,7 +113,8 @@ class MembershipChange {
   bool get isPlanChange => changeType == 'PLAN_CHANGE';
   bool get isDependentChange => const {
     'ADD_DEPENDENT', 'REMOVE_DEPENDENT', 'REPLACE_DEPENDENT',
-    'MARK_DEPENDENT_DECEASED', 'OVERRIDE_DEPENDENT_WAITING_PERIOD'
+    'MARK_DEPENDENT_DECEASED', 'OVERRIDE_DEPENDENT_WAITING_PERIOD',
+    'MARK_DEPENDENT_TOMBSTONE_ELIGIBLE'
   }.contains(changeType);
 
   String get displayTitle {
@@ -124,6 +125,7 @@ class MembershipChange {
       case 'REMOVE_DEPENDENT': return 'Remove Dependent';
       case 'REPLACE_DEPENDENT': return 'Replace Dependent';
       case 'MARK_DEPENDENT_DECEASED': return 'Mark Dependent Deceased';
+      case 'MARK_DEPENDENT_TOMBSTONE_ELIGIBLE': return 'Mark Dependent Tombstone Eligible';
       case 'OVERRIDE_DEPENDENT_WAITING_PERIOD': return 'Make Dependent Claim Eligible';
       case 'MERGE': return 'Membership Merge';
       case 'DATE_CHANGE': return 'Membership Date Change';
@@ -139,6 +141,7 @@ class MembershipChange {
       case 'REMOVE_DEPENDENT': return oldDependentName;
       case 'REPLACE_DEPENDENT': return '$oldDependentName → $newDependentName';
       case 'MARK_DEPENDENT_DECEASED': return '$oldDependentName • Date of death: ${effectiveDate ?? '-'}';
+      case 'MARK_DEPENDENT_TOMBSTONE_ELIGIBLE': return '$oldDependentName • Tombstone eligibility approval';
       case 'OVERRIDE_DEPENDENT_WAITING_PERIOD': return '$oldDependentName • Eligible from: ${effectiveDate ?? '-'}';
       case 'MERGE': return '$sourceMembershipId → $membershipId';
       case 'DATE_CHANGE': return 'Start ${oldStartDate ?? '-'} → ${newStartDate ?? '-'}; effective ${oldMembershipEffectiveDate ?? '-'} → ${newMembershipEffectiveDate ?? '-'}';
