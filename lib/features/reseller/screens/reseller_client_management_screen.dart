@@ -681,7 +681,7 @@ class _RetailAgreementDialogState extends State<_RetailAgreementDialog> {
       return;
     }
     await showDialog<void>(context: context, barrierDismissible: false,
-      builder: (_) => _RecurringXeroTestDialog(periods: periods, action: widget.xeroAction, emailTestAllowed: data['emailTestAllowed'] == true, recipientReviewAllowed: data['recipientReviewAllowed'] == true, paymentPreviewAllowed: data['paymentPreviewAllowed'] == true, paymentCaptureAllowed: data['paymentCaptureAllowed'] == true));
+      builder: (_) => _RecurringXeroTestDialog(periods: periods, action: widget.xeroAction, emailTestAllowed: data['emailTestAllowed'] == true, recipientReviewAllowed: data['recipientReviewAllowed'] == true, paymentPreviewAllowed: data['paymentPreviewAllowed'] == true, paymentCaptureAllowed: data['paymentCaptureAllowed'] == true, xeroPaymentTestAllowed: data['xeroPaymentTestAllowed'] == true));
     if (!mounted) return;
     final refreshed = await widget.reloadAgreement();
     if (mounted) setState(() => _agreement = refreshed);
@@ -757,8 +757,8 @@ class _RetailAgreementDialogState extends State<_RetailAgreementDialog> {
 
 /// Separate interactive test posting. Never retries a financial POST automatically.
 class _RecurringXeroTestDialog extends StatefulWidget {
-  const _RecurringXeroTestDialog({required this.periods, required this.action, required this.emailTestAllowed, required this.recipientReviewAllowed, required this.paymentPreviewAllowed, required this.paymentCaptureAllowed});
-  final bool emailTestAllowed, recipientReviewAllowed, paymentPreviewAllowed, paymentCaptureAllowed;
+  const _RecurringXeroTestDialog({required this.periods, required this.action, required this.emailTestAllowed, required this.recipientReviewAllowed, required this.paymentPreviewAllowed, required this.paymentCaptureAllowed, required this.xeroPaymentTestAllowed});
+  final bool emailTestAllowed, recipientReviewAllowed, paymentPreviewAllowed, paymentCaptureAllowed, xeroPaymentTestAllowed;
   final List<Map<String, dynamic>> periods;
   final Future<Map<String, dynamic>> Function(int, String, Map<String, dynamic>) action;
   @override State<_RecurringXeroTestDialog> createState() => _RecurringXeroTestDialogState();
@@ -766,6 +766,9 @@ class _RecurringXeroTestDialog extends StatefulWidget {
 
 class _RecurringXeroTestDialogState extends State<_RecurringXeroTestDialog> {
   final _evidence = TextEditingController();
+  final _releaseEvidence = TextEditingController();
+  Map<String, dynamic>? _releaseResult;
+  bool _releaseMustCheck = false;
   final _recipientEvidence = TextEditingController(), _deposit = TextEditingController(), _paymentEvidence = TextEditingController();
   Map<String, dynamic>? _recipientResult, _paymentResult, _capturedPayment;
   bool _paymentConfirmed = false, _paymentMustCheck = false;
@@ -780,13 +783,13 @@ class _RecurringXeroTestDialogState extends State<_RecurringXeroTestDialog> {
   bool get _notReserved => _status == 'NOT_RESERVED' || _status == 'PREVIEW_ONLY';
   @override void initState() { super.initState(); _deposit.addListener(_depositChanged); }
   void _depositChanged() { if (mounted) setState(() { _paymentResult = null; _paymentConfirmed = false; _paymentEvidence.clear(); }); }
-  @override void dispose() { _deposit.removeListener(_depositChanged); _evidence.dispose(); _recipientEvidence.dispose(); _deposit.dispose(); _paymentEvidence.dispose(); super.dispose(); }
+  @override void dispose() { _deposit.removeListener(_depositChanged); _evidence.dispose(); _recipientEvidence.dispose(); _deposit.dispose(); _paymentEvidence.dispose(); _releaseEvidence.dispose(); super.dispose(); }
 
   void _reset(String value) => setState(() {
     _selected = value; _result = null; _preview = null; _confirmed = false;
     _emailPreview = null; _emailResult = null; _emailConfirmed = false;
     _mustCheck = false; _message = null; _evidence.clear();
-    _recipientResult = null; _paymentResult = null; _capturedPayment = null;
+    _recipientResult = null; _paymentResult = null; _capturedPayment = null; _releaseResult = null; _releaseMustCheck = false; _releaseEvidence.clear();
     _paymentConfirmed = false; _paymentMustCheck = false; _paymentEvidence.clear(); _recipientEvidence.clear(); _deposit.clear();
   });
   String _money(dynamic cents) {
@@ -926,6 +929,34 @@ class _RecurringXeroTestDialogState extends State<_RecurringXeroTestDialog> {
       if (mounted) setState(() { _paymentMustCheck = true; _paymentResult = null; _paymentConfirmed = false; _message = '${_friendly(error)}. Check the recorded payment status; do not capture another deposit.'; });
     } finally { if (mounted) setState(() => _busy = false); }
   }
+  Future<void> _releaseCall(String operation) async {
+    if (_busy || !widget.xeroPaymentTestAllowed || _status != 'POSTED') return;
+    final invoiceId = _period['invoiceId']?.toString();
+    if (invoiceId == null || invoiceId.isEmpty) return;
+    final body = <String, dynamic>{'invoiceId': invoiceId};
+    if (operation == 'submit') {
+      if (_releaseMustCheck || _releaseResult?['status'] != 'PREVIEW_ONLY' || _releaseEvidence.text.trim().isEmpty) return;
+      body.addAll({'approvalHash': _releaseResult!['approvalHash'], 'evidenceReference': _releaseEvidence.text.trim()});
+    }
+    setState(() { _busy = true; _message = null; });
+    try {
+      if (operation == 'submit') {
+        final confirmed = await showDialog<bool>(context: context, builder: (context) => AlertDialog(
+          title: const Text('Release payment to test Xero?'),
+          content: const Text('This creates a financial payment in the configured test organisation. An uncertain result must be reconciled, never replayed.'),
+          actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')), FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Release test payment'))],
+        ));
+        if (!mounted || confirmed != true) return;
+        setState(() => _releaseMustCheck = true);
+      }
+      final result = await widget.action(int.parse(_selected), 'payment-release-$operation', body);
+      if (!mounted) return;
+      if (result['invoiceId']?.toString() != invoiceId || result['testOnly'] != true || !['NOT_RESERVED','PREVIEW_ONLY','RESERVED','RECONCILIATION_REQUIRED','POSTED'].contains(result['status'])) throw StateError('Unexpected payment release result');
+      setState(() { _releaseResult = result; _releaseMustCheck = ['RESERVED','RECONCILIATION_REQUIRED'].contains(result['status']); });
+    } catch (error) {
+      if (mounted) setState(() { _releaseMustCheck = true; _releaseResult = null; _message = '${_friendly(error)}. Check external payment status; do not replay.'; });
+    } finally { if (mounted) setState(() => _busy = false); }
+  }
   @override Widget build(BuildContext context) => PopScope(canPop: !_busy, child: AlertDialog(
     title: const Text('Recurring invoice — Xero test'),
     content: SizedBox(width: 560, child: SingleChildScrollView(child: Column(
@@ -989,7 +1020,7 @@ class _RecurringXeroTestDialogState extends State<_RecurringXeroTestDialog> {
             Text('Local payment captured: ${_money(_capturedPayment!['amountCents'])} | Balance: ${_money(_capturedPayment!['balanceCents'])}'),
             SelectableText('Deposit: ${_capturedPayment!['depositId']} | Receipt: ${_capturedPayment!['receiptNo']} | Batch: ${_capturedPayment!['paymentBatchNo']}'),
             Text('EFT cashup: ${_capturedPayment!['cashupNo']} — ${_capturedPayment!['cashupStatus']}'),
-            const Text('Xero payment NOT POSTED. Ordinary reversal is blocked.'),
+            Text('Xero payment: ${_capturedPayment!['xeroPaymentStatus']}. Ordinary reversal is blocked.'),
           ] else ...[
             if (_paymentMustCheck) const Text('Payment outcome uncertain. Check recorded payment status first.'),
             AbsorbPointer(absorbing: _busy || _paymentMustCheck, child: BankDepositIdField(controller: _deposit, isRequired: true)),
@@ -1005,6 +1036,28 @@ class _RecurringXeroTestDialogState extends State<_RecurringXeroTestDialog> {
               ],
             ],
           ],
+        ],
+        if (widget.xeroPaymentTestAllowed && _status == 'POSTED') ...[
+          const Divider(),
+          const Text('Release approved EFT payment to test Xero'),
+          const Text('An approved EFT cashup and independent authorisation are required.'),
+          Wrap(spacing: 8, runSpacing: 8, children: [
+            OutlinedButton(onPressed: _busy || _releaseMustCheck || _releaseResult?['status'] == 'POSTED' ? null : () => _releaseCall('preview'), child: const Text('Preview approved payment')),
+            OutlinedButton(onPressed: _busy ? null : () => _releaseCall('status'), child: const Text('Check external payment status')),
+            OutlinedButton(onPressed: _busy ? null : () => _releaseCall('reconcile'), child: const Text('Reconcile existing payment')),
+          ]),
+          if (_releaseResult != null) ...[
+            Text('Status: ${_releaseResult!['status']}'),
+            if (_releaseResult!['xeroPaymentId'] != null) SelectableText('Xero payment ID: ${_releaseResult!['xeroPaymentId']}'),
+            if (_releaseResult!['status'] == 'PREVIEW_ONLY') ...[
+              SelectableText('Organisation: ${_releaseResult!['organisationId']} | Bank account: ${_releaseResult!['accountCode']}'),
+              Text('Amount: ${_money(_releaseResult!['amountCents'])} | Payment date: ${_releaseResult!['paymentDate']}'),
+              SelectableText('Cashup approval: ${_releaseResult!['cashupApprovalId']}'),
+              TextField(controller: _releaseEvidence, enabled: !_busy, maxLength: 255, decoration: const InputDecoration(labelText: 'Independent payment posting evidence')),
+              FilledButton(onPressed: _busy || _releaseMustCheck ? null : () => _releaseCall('submit'), child: const Text('Release test Xero payment')),
+            ],
+          ],
+          if (_releaseMustCheck) const Text('Check status or reconcile; no automatic replay is permitted.'),
         ],
         if (widget.emailTestAllowed && _status == 'POSTED' && _capturedPayment?['status'] != 'PAYMENT_CAPTURED_LOCAL') ...[
           const Divider(),
