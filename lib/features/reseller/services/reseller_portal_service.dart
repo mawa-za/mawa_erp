@@ -18,6 +18,12 @@ class ResellerPortalService {
       _map('/v2/reseller-portal/clients/${Uri.encodeComponent(tenantId)}/recurring-billing/agreement');
   Future<Map<String, dynamic>> approveRecurringBillingAgreement(String tenantId, int revisionId, Map<String, dynamic> body) =>
       _postMap('/v2/reseller-portal/clients/${Uri.encodeComponent(tenantId)}/recurring-billing/proposals/$revisionId/approve-agreement', body);
+  Future<Map<String, dynamic>> recurringPriceChanges(String tenantId) =>
+      _map('/v2/reseller-portal/clients/${Uri.encodeComponent(tenantId)}/recurring-billing/agreement/price-changes');
+  Future<Map<String, dynamic>> proposeRecurringPriceChange(String tenantId, Map<String, dynamic> body) =>
+      _postMap('/v2/reseller-portal/clients/${Uri.encodeComponent(tenantId)}/recurring-billing/agreement/price-changes', body);
+  Future<Map<String, dynamic>> approveRecurringPriceChange(String tenantId, Map<String, dynamic> body) =>
+      _postMap('/v2/reseller-portal/clients/${Uri.encodeComponent(tenantId)}/recurring-billing/agreement/price-changes/approve', body);
   Future<Map<String, dynamic>> setRecurringAutomaticDraft(String tenantId, Map<String, dynamic> body) =>
       _postMap('/v2/reseller-portal/clients/${Uri.encodeComponent(tenantId)}/recurring-billing/agreement/auto-draft', body);
   Future<Map<String, dynamic>> prepareRecurringBillingPeriod(String tenantId) =>

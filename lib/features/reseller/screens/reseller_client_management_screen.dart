@@ -134,6 +134,9 @@ class _ResellerClientManagementScreenState extends State<ResellerClientManagemen
           preview: (revision, body) => _service.previewRecurringBillingVat(id, revision, body),
           approve: (revision, body) => _service.approveRecurringBillingAgreement(id, revision, body),
           prepare: () => _service.prepareRecurringBillingPeriod(id),
+          loadPriceChanges: () => _service.recurringPriceChanges(id),
+          proposePriceChange: (body) => _service.proposeRecurringPriceChange(id, body),
+          approvePriceChange: (body) => _service.approveRecurringPriceChange(id, body),
           setAutoDraft: (body) => _service.setRecurringAutomaticDraft(id, body),
           createDraft: (index) => _service.createRecurringBillingDraft(id, index),
           issueLocal: (index, body) => _service.issueRecurringBillingLocal(id, index, body),
@@ -585,11 +588,13 @@ class _RetailMappingReviewDialogState extends State<_RetailMappingReviewDialog> 
 class _RetailAgreementDialog extends StatefulWidget {
   const _RetailAgreementDialog({required this.agreement, required this.mapping,
     required this.preview, required this.approve, required this.prepare,
-    required this.createDraft, required this.issueLocal, required this.reloadAgreement, required this.xeroAction, required this.setAutoDraft});
+    required this.createDraft, required this.issueLocal, required this.reloadAgreement, required this.xeroAction, required this.setAutoDraft,
+    required this.loadPriceChanges, required this.proposePriceChange, required this.approvePriceChange});
   final Map<String, dynamic> agreement, mapping;
   final Future<Map<String, dynamic>> Function(int, Map<String, dynamic>) preview, approve;
   final Future<Map<String, dynamic>> Function() prepare, reloadAgreement;
-  final Future<Map<String, dynamic>> Function(Map<String, dynamic>) setAutoDraft;
+  final Future<Map<String, dynamic>> Function(Map<String, dynamic>) setAutoDraft, proposePriceChange, approvePriceChange;
+  final Future<Map<String, dynamic>> Function() loadPriceChanges;
   final Future<Map<String, dynamic>> Function(int) createDraft;
   final Future<Map<String, dynamic>> Function(int, Map<String, dynamic>) issueLocal;
   final Future<Map<String, dynamic>> Function(int, String, Map<String, dynamic>) xeroAction;
@@ -752,6 +757,18 @@ class _RetailAgreementDialogState extends State<_RetailAgreementDialog> {
             child: Text(_agreement['autoDraftEnabled'] == true ? 'Pause automatic drafts' : 'Enable automatic test drafts')),
         ],
         OutlinedButton(onPressed: _busy ? null : _reloadBilling, child: const Text('Refresh billing status')),
+        OutlinedButton(onPressed: _busy ? null : () => _run(() async {
+          final revision = int.tryParse(_agreement['revisionId'].toString());
+          if (revision == null) return;
+          await showDialog<void>(context: context, barrierDismissible: false,
+            builder: (_) => _RecurringPriceChangeDialog(revision: revision,
+              mapping: int.tryParse(widget.mapping['revisionId'].toString()) == revision ? widget.mapping : const {},
+              load: widget.loadPriceChanges, propose: widget.proposePriceChange,
+              approve: widget.approvePriceChange));
+          if (!mounted) return;
+          final refreshed = await widget.reloadAgreement();
+          if (mounted) setState(() { _agreement = refreshed; _period = _pendingPeriod(refreshed); });
+        }), child: const Text('Recurring price amendments')),
         if (_agreement['lastLocalIssue'] is Map)
           Text('Last locally issued invoice: ${_agreement['lastLocalIssue']['invoiceId']}'),
         if (_agreement['xeroTestAllowed'] == true)
@@ -797,6 +814,138 @@ class _RetailAgreementDialogState extends State<_RetailAgreementDialog> {
   ));
 }
 
+
+/// Server-authoritative price history. Never retry a mutation automatically.
+class _RecurringPriceChangeDialog extends StatefulWidget {
+  const _RecurringPriceChangeDialog({required this.revision, required this.mapping, required this.load,
+    required this.propose, required this.approve});
+  final int revision;
+  final Map<String, dynamic> mapping;
+  final Future<Map<String, dynamic>> Function() load;
+  final Future<Map<String, dynamic>> Function(Map<String, dynamic>) propose, approve;
+  @override State<_RecurringPriceChangeDialog> createState() => _RecurringPriceChangeDialogState();
+}
+
+class _RecurringPriceChangeDialogState extends State<_RecurringPriceChangeDialog> {
+  final _index = TextEditingController();
+  final _price = TextEditingController();
+  final _evidence = TextEditingController();
+  List<Map<String, dynamic>> _changes = [];
+  bool _busy = false, _available = false, _loaded = false;
+  String? _message;
+  @override void initState() { super.initState(); _refresh(); }
+  @override void dispose() { _index.dispose(); _price.dispose(); _evidence.dispose(); super.dispose(); }
+  int? get _periodIndex {
+    final v = int.tryParse(_index.text.trim());
+    return v != null && v >= 0 && v <= 1200 ? v : null;
+  }
+  String? get _effectiveDate {
+    final index = _periodIndex;
+    final start = DateTime.tryParse(widget.mapping['firstPeriodStart'].toString());
+    final months = const {'MONTHLY': 1, 'QUARTERLY': 3, 'SEMI_ANNUAL': 6, 'ANNUAL': 12}[widget.mapping['cycle']];
+    if (index == null || start == null || months == null) return null;
+    final first = DateTime.utc(start.year, start.month + months * index, 1);
+    final lastDay = DateTime.utc(first.year, first.month + 1, 0).day;
+    final day = start.day > lastDay ? lastDay : start.day;
+    return '${first.year.toString().padLeft(4, '0')}-${first.month.toString().padLeft(2, '0')}-${day.toString().padLeft(2, '0')}';
+  }
+  int? get _priceCents {
+    final match = RegExp(r'^([0-9]{1,11})(?:\.([0-9]{1,2}))?$').firstMatch(_price.text.trim());
+    if (match == null) return null;
+    final cents = int.parse(match.group(1)!) * 100 + int.parse((match.group(2) ?? '').padRight(2, '0'));
+    return cents > 0 && cents <= 1000000000000 ? cents : null;
+  }
+  bool get _evidenceValid => _evidence.text.trim().isNotEmpty && _evidence.text.trim().length <= 255;
+  String _amount(dynamic raw) {
+    final cents = int.tryParse(raw.toString());
+    if (cents == null || cents < 0) return 'Unavailable';
+    return 'R${cents ~/ 100}.${(cents % 100).toString().padLeft(2, '0')}';
+  }
+  Future<void> _read() async {
+    final result = await widget.load();
+    final raw = result['changes'];
+    if (raw is! List || raw.any((v) => v is! Map)) throw StateError('Invalid price history');
+    final changes = raw.map((v) => Map<String, dynamic>.from(v as Map)).toList();
+    if (!mounted) return;
+    setState(() { _changes = changes; _available = result['available'] == true; _loaded = true; });
+  }
+  Future<void> _run(Future<void> Function() work) async {
+    if (_busy) return;
+    setState(() { _busy = true; _message = null; });
+    try { await work(); }
+    catch (_) { if (mounted) setState(() {
+      _loaded = false; _available = false;
+      _message = 'Request unsuccessful or outcome unknown. Refresh history before attempting another change. Check permission, dates and agreement status.';
+    }); }
+    finally { if (mounted) setState(() => _busy = false); }
+  }
+  Future<void> _refresh() => _run(_read);
+  Future<void> _submit({Map<String, dynamic>? change}) => _run(() async {
+    if (!_loaded || !_available || !_evidenceValid) return;
+    final approving = change != null;
+    final evidence = _evidence.text.trim();
+    final period = _periodIndex, price = _priceCents;
+    final changeId = change != null ? int.tryParse(change['changeId'].toString()) : null;
+    if (change != null && (changeId == null || change['status'] != 'PROPOSED' ||
+        int.tryParse(change['revisionId'].toString()) != widget.revision)) return;
+    if (!approving && (period == null || price == null)) return;
+    final description = change != null
+      ? '${_amount(change['priceCents'])} from ${change['effectiveFrom']} (period ${change['periodIndex']})'
+      : '${_amount(price)} from service period $period (zero-based index). Indicative date: ${_effectiveDate ?? 'server validation required'}. The server validates the effective date.';
+    final confirmed = await showDialog<bool>(context: context, barrierDismissible: false,
+      builder: (ctx) => AlertDialog(title: Text(approving ? 'Independently approve price?' : 'Propose price change?'),
+        content: Text('$description\nEvidence: $evidence\nExisting invoices remain unchanged.'),
+        actions: [TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Confirm'))]));
+    if (confirmed != true || !mounted) return;
+    final result = approving
+      ? await widget.approve({'revisionId': widget.revision, 'changeId': changeId, 'evidenceReference': evidence})
+      : await widget.propose({'revisionId': widget.revision, 'periodIndex': period, 'priceCents': price, 'evidenceReference': evidence});
+    if (result['status'] != (approving ? 'APPROVED' : 'PROPOSED')) throw StateError('Unexpected response');
+    if (!mounted) return;
+    _evidence.clear(); _index.clear(); _price.clear();
+    await _read();
+    if (mounted) setState(() => _message = approving ? 'Price amendment approved.' : 'Price amendment proposed. Independent approval required.');
+  });
+  @override Widget build(BuildContext context) => PopScope(canPop: !_busy, child: AlertDialog(
+    title: const Text('Recurring price amendments'),
+    content: SizedBox(width: 520, child: SingleChildScrollView(child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+      Text('Agreement revision: ${widget.revision}'),
+      const Text('Prices apply only from a future service-period boundary. Period 0 is the first agreement period. The server validates dates, permissions and independent approval.'),
+      OutlinedButton(onPressed: _busy ? null : _refresh, child: const Text('Refresh price history')),
+      if (!_loaded) const Text('Price history has not been verified.'),
+      if (_loaded && !_available) const Text('Amendments are disabled in this environment. History remains available.'),
+      if (_loaded && _changes.isEmpty) const Text('No price amendments.'),
+      if (_loaded && _available) ...[
+        TextField(controller: _index, enabled: !_busy, keyboardType: TextInputType.number,
+          decoration: const InputDecoration(labelText: 'Effective period index (0–1200)'), onChanged: (_) => setState(() {})),
+        if (_effectiveDate != null) Text('Indicative effective date: $_effectiveDate'),
+        TextField(controller: _price, enabled: !_busy, keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          decoration: const InputDecoration(labelText: 'New recurring price (ZAR, excl. VAT)'), onChanged: (_) => setState(() {})),
+        TextField(controller: _evidence, enabled: !_busy, maxLength: 255,
+          decoration: const InputDecoration(labelText: 'Proposal or approval evidence'), onChanged: (_) => setState(() {})),
+        FilledButton(onPressed: !_busy && _periodIndex != null && _priceCents != null && _evidenceValid ? () => _submit() : null,
+          child: const Text('Propose price change')),
+      ],
+      if (_loaded) for (final change in _changes) ...[
+        const Divider(),
+        Text('${_amount(change['priceCents'])} — ${change['status']}'),
+        Text('Effective: ${change['effectiveFrom']} | Period: ${change['periodIndex']} | Revision: ${change['revisionId']}'),
+        Text('Proposed by: ${change['proposedBy']} | ${change['proposedAt']}'),
+        Text('Proposal evidence: ${change['proposalEvidence']}'),
+        if (change['approvedBy'] != null) Text('Approved by: ${change['approvedBy']} | ${change['approvedAt']}'),
+        if (change['approvalEvidence'] != null) Text('Approval evidence: ${change['approvalEvidence']}'),
+        if (_available && change['status'] == 'PROPOSED' && int.tryParse(change['revisionId'].toString()) == widget.revision)
+          OutlinedButton(onPressed: !_busy && _evidenceValid ? () => _submit(change: change) : null,
+            child: const Text('Independently approve')),
+      ],
+      if (_busy) const LinearProgressIndicator(),
+      if (_message != null) Text(_message!),
+    ]))),
+    actions: [TextButton(onPressed: _busy ? null : () => Navigator.pop(context), child: const Text('Close'))],
+  ));
+}
 
 /// Separate interactive test posting. Never retries a financial POST automatically.
 class _RecurringXeroTestDialog extends StatefulWidget {
