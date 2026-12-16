@@ -134,6 +134,7 @@ class _ResellerClientManagementScreenState extends State<ResellerClientManagemen
           preview: (revision, body) => _service.previewRecurringBillingVat(id, revision, body),
           approve: (revision, body) => _service.approveRecurringBillingAgreement(id, revision, body),
           prepare: () => _service.prepareRecurringBillingPeriod(id),
+          setAutoDraft: (body) => _service.setRecurringAutomaticDraft(id, body),
           createDraft: (index) => _service.createRecurringBillingDraft(id, index),
           issueLocal: (index, body) => _service.issueRecurringBillingLocal(id, index, body),
           reloadAgreement: () => _service.recurringBillingAgreement(id),
@@ -584,10 +585,11 @@ class _RetailMappingReviewDialogState extends State<_RetailMappingReviewDialog> 
 class _RetailAgreementDialog extends StatefulWidget {
   const _RetailAgreementDialog({required this.agreement, required this.mapping,
     required this.preview, required this.approve, required this.prepare,
-    required this.createDraft, required this.issueLocal, required this.reloadAgreement, required this.xeroAction});
+    required this.createDraft, required this.issueLocal, required this.reloadAgreement, required this.xeroAction, required this.setAutoDraft});
   final Map<String, dynamic> agreement, mapping;
   final Future<Map<String, dynamic>> Function(int, Map<String, dynamic>) preview, approve;
   final Future<Map<String, dynamic>> Function() prepare, reloadAgreement;
+  final Future<Map<String, dynamic>> Function(Map<String, dynamic>) setAutoDraft;
   final Future<Map<String, dynamic>> Function(int) createDraft;
   final Future<Map<String, dynamic>> Function(int, Map<String, dynamic>) issueLocal;
   final Future<Map<String, dynamic>> Function(int, String, Map<String, dynamic>) xeroAction;
@@ -597,15 +599,19 @@ class _RetailAgreementDialog extends StatefulWidget {
 class _RetailAgreementDialogState extends State<_RetailAgreementDialog> {
   final _evidence = TextEditingController();
   final _issueEvidence = TextEditingController();
+  final _automationEvidence = TextEditingController();
   late Map<String, dynamic> _agreement = Map.of(widget.agreement);
-  Map<String, dynamic>? _quote, _period;
+  Map<String, dynamic>? _quote;
+  late Map<String, dynamic>? _period = _pendingPeriod(widget.agreement);
+  static Map<String, dynamic>? _pendingPeriod(Map<String, dynamic> data) => data['pendingPeriod'] is Map
+      ? Map<String, dynamic>.from(data['pendingPeriod'] as Map) : null;
   String? _tax, _message;
   bool _busy = false, _confirmed = false;
   int? get _revision => int.tryParse(widget.mapping['revisionId'].toString());
   bool get _approved => _agreement['status'] == 'APPROVED_POSTING_DISABLED';
   bool get _canReview => _agreement['status'] == 'NOT_APPROVED' &&
       widget.mapping['status'] == 'MAPPING_REVIEWED_NOT_ACTIVE' && _revision != null;
-  @override void dispose() { _evidence.dispose(); _issueEvidence.dispose(); super.dispose(); }
+  @override void dispose() { _evidence.dispose(); _issueEvidence.dispose(); _automationEvidence.dispose(); super.dispose(); }
 
   Future<void> _run(Future<void> Function() operation) async {
     if (_busy) return;
@@ -631,6 +637,29 @@ class _RetailAgreementDialogState extends State<_RetailAgreementDialog> {
     setState(() { _agreement = {...result, 'taxTreatment': _tax}; _quote = null; _confirmed = false; });
     final refreshed = await widget.reloadAgreement();
     if (mounted) setState(() => _agreement = refreshed);
+  });
+  Future<void> _reloadBilling() => _run(() async {
+    final refreshed = await widget.reloadAgreement();
+    if (!mounted) return;
+    setState(() { _agreement = refreshed; _period = _pendingPeriod(refreshed); _issueEvidence.clear(); });
+  });
+  Future<void> _setAutoDraft(bool enabled) => _run(() async {
+    final revision = int.tryParse(_agreement['revisionId'].toString());
+    final evidence = _automationEvidence.text.trim();
+    if (!_approved || revision == null || _agreement['autoDraftConfigurationAllowed'] != true ||
+        (enabled && _agreement['autoDraftAvailable'] != true) || evidence.isEmpty || evidence.length > 255) return;
+    final confirmed = await showDialog<bool>(context: context, builder: (context) => AlertDialog(
+      title: Text(enabled ? 'Enable automatic test drafts?' : 'Pause automatic drafts?'),
+      content: Text(enabled ? 'MAWA will generate local draft invoices for due periods in this approved agreement. Issuance, email and Xero posting still require separate authorisation.' : 'No new automatic drafts will be generated. Existing invoices and prepared periods remain unchanged.'),
+      actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+        FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(enabled ? 'Enable' : 'Pause'))],
+    ));
+    if (!mounted || confirmed != true) return;
+    final result = await widget.setAutoDraft({'revisionId': revision, 'enabled': enabled, 'evidenceReference': evidence});
+    if (result['autoDraftEnabled'] != enabled || int.tryParse(result['revisionId'].toString()) != revision) throw StateError('Unexpected automation response');
+    final refreshed = await widget.reloadAgreement();
+    if (!mounted) return;
+    setState(() { _agreement = refreshed; _period = _pendingPeriod(refreshed); _automationEvidence.clear(); });
   });
   Future<void> _prepare() => _run(() async {
     if (!_approved) return;
@@ -709,6 +738,20 @@ class _RetailAgreementDialogState extends State<_RetailAgreementDialog> {
         Text('Effective from: ${_agreement['effectiveFrom']}'),
         Text('VAT treatment: ${_agreement['taxTreatment']}'),
         if (_agreement['approvedBy'] != null) Text('Approved by: ${_agreement['approvedBy']}'),
+        const SizedBox(height: 12),
+        Text('Automatic test drafts: ${_agreement['autoDraftEnabled'] == true ? 'Enabled on agreement' : 'Paused'}'),
+        if (_agreement['autoDraftAvailable'] != true)
+          const Text('Automatic generation is unavailable in this environment.'),
+        if (_agreement['autoDraftChangedBy'] != null)
+          Text('Last changed by: ${_agreement['autoDraftChangedBy']}'),
+        if (_agreement['autoDraftConfigurationAllowed'] == true &&
+            (_agreement['autoDraftEnabled'] == true || _agreement['autoDraftAvailable'] == true)) ...[
+          TextField(controller: _automationEvidence, enabled: !_busy, maxLength: 255,
+            decoration: const InputDecoration(labelText: 'Automation evidence reference'), onChanged: (_) => setState(() {})),
+          OutlinedButton(onPressed: _busy || _automationEvidence.text.trim().isEmpty ? null : () => _setAutoDraft(_agreement['autoDraftEnabled'] != true),
+            child: Text(_agreement['autoDraftEnabled'] == true ? 'Pause automatic drafts' : 'Enable automatic test drafts')),
+        ],
+        OutlinedButton(onPressed: _busy ? null : _reloadBilling, child: const Text('Refresh billing status')),
         if (_agreement['lastLocalIssue'] is Map)
           Text('Last locally issued invoice: ${_agreement['lastLocalIssue']['invoiceId']}'),
         if (_agreement['xeroTestAllowed'] == true)
