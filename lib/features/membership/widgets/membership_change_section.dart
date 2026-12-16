@@ -407,6 +407,8 @@ class _MembershipChangeSectionState extends State<MembershipChangeSection> {
         return Icons.find_replace_outlined;
       case 'MARK_DEPENDENT_DECEASED':
         return Icons.event_busy_outlined;
+      case 'MARK_DEPENDENT_TOMBSTONE_ELIGIBLE':
+        return Icons.account_balance_outlined;
       case 'OVERRIDE_DEPENDENT_WAITING_PERIOD':
         return Icons.verified_user_outlined;
       case 'MERGE':

@@ -64,6 +64,7 @@ class _ApprovalWorkflowCreateScreenState extends State<ApprovalWorkflowCreateScr
     'MEMBERSHIP_DEPENDENT_CHANGE',
     'MEMBERSHIP_DEPENDENT_DECEASED',
     'MEMBERSHIP_DEPENDENT_CLAIM_ELIGIBILITY',
+    'MEMBERSHIP_DEPENDENT_TOMBSTONE_ELIGIBILITY',
     'MEMBERSHIP_PLAN_CHANGE',
     'MEMBERSHIP_PREMIUM_EDIT',
     'MEMBERSHIP_PARTNER_IDENTITY_CORRECTION',
@@ -81,7 +82,8 @@ class _ApprovalWorkflowCreateScreenState extends State<ApprovalWorkflowCreateScr
   
   bool get _requiresManualApproval =>
       _selectedApprovalType == 'MEMBERSHIP_DEPENDENT_DECEASED' ||
-      _selectedApprovalType == 'MEMBERSHIP_DEPENDENT_CLAIM_ELIGIBILITY';
+      _selectedApprovalType == 'MEMBERSHIP_DEPENDENT_CLAIM_ELIGIBILITY' ||
+      _selectedApprovalType == 'MEMBERSHIP_DEPENDENT_TOMBSTONE_ELIGIBILITY';
 
   final List<String> _approverTypes = ['USER', 'ROLE', 'GROUP', 'MANAGER'];
 

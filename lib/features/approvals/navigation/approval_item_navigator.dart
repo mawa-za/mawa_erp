@@ -49,6 +49,7 @@ class ApprovalItemNavigator {
       case 'MEMBERSHIP_DEPENDENT_CHANGE':
       case 'MEMBERSHIP_DEPENDENT_DECEASED':
       case 'MEMBERSHIP_DEPENDENT_CLAIM_ELIGIBILITY':
+      case 'MEMBERSHIP_DEPENDENT_TOMBSTONE_ELIGIBILITY':
       case 'MEMBERSHIP_DATE_CHANGE':
       case 'PREMIUM_PAYMENT_DELETION':
         final membershipId = _payloadField(approval.payloadJson, 'membershipId');

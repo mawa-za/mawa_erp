@@ -4,6 +4,40 @@ import '../../../core/errors/app_error.dart';
 
 class ResellerPortalService {
   final ApiClient _api = ApiClient();
+  Future<Map<String, dynamic>> recurringBilling(String tenantId) =>
+      _map('/v2/reseller-portal/clients/${Uri.encodeComponent(tenantId)}/recurring-billing');
+  Future<Map<String, dynamic>> saveRecurringBilling(String tenantId, Map<String, dynamic> body) =>
+      _postMap('/v2/reseller-portal/clients/${Uri.encodeComponent(tenantId)}/recurring-billing', body);
+  Future<Map<String, dynamic>> recurringBillingMappingReview(String tenantId) =>
+      _map('/v2/reseller-portal/clients/${Uri.encodeComponent(tenantId)}/recurring-billing/mapping-review');
+  Future<Map<String, dynamic>> verifyRecurringBillingMapping(String tenantId, int revisionId, Map<String, dynamic> body) =>
+      _postMap('/v2/reseller-portal/clients/${Uri.encodeComponent(tenantId)}/recurring-billing/proposals/$revisionId/verify-mapping', body);
+  Future<Map<String, dynamic>> previewRecurringBillingVat(String tenantId, int revisionId, Map<String, dynamic> body) =>
+      _postMap('/v2/reseller-portal/clients/${Uri.encodeComponent(tenantId)}/recurring-billing/proposals/$revisionId/vat-preview', body);
+  Future<Map<String, dynamic>> recurringBillingAgreement(String tenantId) =>
+      _map('/v2/reseller-portal/clients/${Uri.encodeComponent(tenantId)}/recurring-billing/agreement');
+  Future<Map<String, dynamic>> approveRecurringBillingAgreement(String tenantId, int revisionId, Map<String, dynamic> body) =>
+      _postMap('/v2/reseller-portal/clients/${Uri.encodeComponent(tenantId)}/recurring-billing/proposals/$revisionId/approve-agreement', body);
+  Future<Map<String, dynamic>> recurringPriceChanges(String tenantId) =>
+      _map('/v2/reseller-portal/clients/${Uri.encodeComponent(tenantId)}/recurring-billing/agreement/price-changes');
+  Future<Map<String, dynamic>> proposeRecurringPriceChange(String tenantId, Map<String, dynamic> body) =>
+      _postMap('/v2/reseller-portal/clients/${Uri.encodeComponent(tenantId)}/recurring-billing/agreement/price-changes', body);
+  Future<Map<String, dynamic>> approveRecurringPriceChange(String tenantId, Map<String, dynamic> body) =>
+      _postMap('/v2/reseller-portal/clients/${Uri.encodeComponent(tenantId)}/recurring-billing/agreement/price-changes/approve', body);
+  Future<Map<String, dynamic>> setRecurringAutomaticDraft(String tenantId, Map<String, dynamic> body) =>
+      _postMap('/v2/reseller-portal/clients/${Uri.encodeComponent(tenantId)}/recurring-billing/agreement/auto-draft', body);
+  Future<Map<String, dynamic>> prepareRecurringBillingPeriod(String tenantId) =>
+      _postMap('/v2/reseller-portal/clients/${Uri.encodeComponent(tenantId)}/recurring-billing/agreement/prepare-next-period', const {});
+  Future<Map<String, dynamic>> createRecurringBillingDraft(String tenantId, int periodIndex) =>
+      _postMap('/v2/reseller-portal/clients/${Uri.encodeComponent(tenantId)}/recurring-billing/agreement/periods/$periodIndex/create-draft', const {});
+  Future<Map<String, dynamic>> issueRecurringBillingLocal(String tenantId, int periodIndex, Map<String, dynamic> body) =>
+      _postMap('/v2/reseller-portal/clients/${Uri.encodeComponent(tenantId)}/recurring-billing/agreement/periods/$periodIndex/issue-local', body);
+  Future<Map<String, dynamic>> recurringXeroAction(String tenantId, int periodIndex, String action, Map<String, dynamic> body) {
+    if (!const ['preview', 'submit', 'status', 'reconcile', 'email-preview', 'email-submit', 'email-status', 'recipient-preview', 'recipient-verify', 'payment-preview', 'payment-capture', 'payment-status', 'payment-release-preview', 'payment-release-submit', 'payment-release-status', 'payment-release-reconcile'].contains(action)) {
+      throw ArgumentError('Unsupported recurring Xero action');
+    }
+    return _postMap('/v2/reseller-portal/clients/${Uri.encodeComponent(tenantId)}/recurring-billing/agreement/periods/$periodIndex/xero-$action', body);
+  }
   Future<Map<String, dynamic>> profile() => _map('/v2/reseller-portal/profile');
   Future<List<Map<String, dynamic>>> clients() => _list('/v2/reseller-portal/clients');
   Future<Map<String, dynamic>> createClient(Map<String, dynamic> body) =>

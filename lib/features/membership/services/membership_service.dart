@@ -226,6 +226,18 @@ class MembershipService {
     throw AppException(_errorMessage(response.body, 'Failed to request dependent claim eligibility'));
   }
 
+  Future<MembershipChange> requestDependentTombstoneEligibility(
+      String membershipId, String dependentId, String reason) async {
+    final response = await ApiClient().post(
+      '/v2/membership/$membershipId/dependents/$dependentId/tombstone-eligibility',
+      body: {'reason': reason},
+    );
+    if (response.statusCode == 200 || response.statusCode == 201) {
+      return MembershipChange.fromJson(Map<String, dynamic>.from(jsonDecode(response.body)));
+    }
+    throw AppException(_errorMessage(response.body, 'Failed to request dependent Tombstone eligibility'));
+  }
+
   Future<MembershipChange> replaceDependent(
       String membershipId, String dependentId, Map<String, dynamic> payload) async {
     final response = await ApiClient().put(
