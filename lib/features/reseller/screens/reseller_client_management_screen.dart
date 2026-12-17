@@ -134,6 +134,8 @@ class _ResellerClientManagementScreenState extends State<ResellerClientManagemen
           preview: (revision, body) => _service.previewRecurringBillingVat(id, revision, body),
           approve: (revision, body) => _service.approveRecurringBillingAgreement(id, revision, body),
           prepare: () => _service.prepareRecurringBillingPeriod(id),
+          loadLifecycle: () => _service.recurringLifecycle(id),
+          lifecycleAction: (action, body) => _service.recurringLifecycleAction(id, action, body),
           loadPriceChanges: () => _service.recurringPriceChanges(id),
           proposePriceChange: (body) => _service.proposeRecurringPriceChange(id, body),
           approvePriceChange: (body) => _service.approveRecurringPriceChange(id, body),
@@ -589,12 +591,14 @@ class _RetailAgreementDialog extends StatefulWidget {
   const _RetailAgreementDialog({required this.agreement, required this.mapping,
     required this.preview, required this.approve, required this.prepare,
     required this.createDraft, required this.issueLocal, required this.reloadAgreement, required this.xeroAction, required this.setAutoDraft,
-    required this.loadPriceChanges, required this.proposePriceChange, required this.approvePriceChange});
+    required this.loadPriceChanges, required this.proposePriceChange, required this.approvePriceChange,
+    required this.loadLifecycle, required this.lifecycleAction});
   final Map<String, dynamic> agreement, mapping;
   final Future<Map<String, dynamic>> Function(int, Map<String, dynamic>) preview, approve;
   final Future<Map<String, dynamic>> Function() prepare, reloadAgreement;
   final Future<Map<String, dynamic>> Function(Map<String, dynamic>) setAutoDraft, proposePriceChange, approvePriceChange;
-  final Future<Map<String, dynamic>> Function() loadPriceChanges;
+  final Future<Map<String, dynamic>> Function() loadPriceChanges, loadLifecycle;
+  final Future<Map<String, dynamic>> Function(String, Map<String, dynamic>) lifecycleAction;
   final Future<Map<String, dynamic>> Function(int) createDraft;
   final Future<Map<String, dynamic>> Function(int, Map<String, dynamic>) issueLocal;
   final Future<Map<String, dynamic>> Function(int, String, Map<String, dynamic>) xeroAction;
@@ -613,6 +617,7 @@ class _RetailAgreementDialogState extends State<_RetailAgreementDialog> {
   String? _tax, _message;
   bool _busy = false, _confirmed = false;
   int? get _revision => int.tryParse(widget.mapping['revisionId'].toString());
+  bool get _lifecycleActive => _agreement['lifecycleState'] == 'ACTIVE';
   bool get _approved => _agreement['status'] == 'APPROVED_POSTING_DISABLED';
   bool get _canReview => _agreement['status'] == 'NOT_APPROVED' &&
       widget.mapping['status'] == 'MAPPING_REVIEWED_NOT_ACTIVE' && _revision != null;
@@ -740,6 +745,20 @@ class _RetailAgreementDialogState extends State<_RetailAgreementDialog> {
       Text('Agreement status: ${_agreement['status']}'),
       if (_approved) ...[
         Text('Approved revision: ${_agreement['revisionId']}'),
+        Text('Lifecycle: ${_agreement['lifecycleState'] ?? 'Unavailable — refresh or update backend'}'),
+        if (!_lifecycleActive) const Text('New billing and price changes are blocked until active status is verified.'),
+        OutlinedButton(onPressed: _busy || _agreement['lifecycleState'] == null ? null : () => _run(() async {
+          final revision = int.tryParse(_agreement['revisionId'].toString());
+          if (revision == null) return;
+          // Invalidate parent state before opening: if reload fails, do not allow stale billing actions.
+          setState(() { _agreement = {..._agreement, 'lifecycleState': null}; _period = null; });
+          await showDialog<void>(context: context, barrierDismissible: false,
+            builder: (_) => _RecurringLifecycleDialog(revision: revision, loadAgreement: widget.reloadAgreement,
+              load: widget.loadLifecycle, action: widget.lifecycleAction));
+          if (!mounted) return;
+          final refreshed = await widget.reloadAgreement();
+          if (mounted) setState(() { _agreement = refreshed; _period = _pendingPeriod(refreshed); });
+        }), child: const Text('Agreement lifecycle and approval history')),
         Text('Effective from: ${_agreement['effectiveFrom']}'),
         Text('VAT treatment: ${_agreement['taxTreatment']}'),
         if (_agreement['approvedBy'] != null) Text('Approved by: ${_agreement['approvedBy']}'),
@@ -750,14 +769,14 @@ class _RetailAgreementDialogState extends State<_RetailAgreementDialog> {
         if (_agreement['autoDraftChangedBy'] != null)
           Text('Last changed by: ${_agreement['autoDraftChangedBy']}'),
         if (_agreement['autoDraftConfigurationAllowed'] == true &&
-            (_agreement['autoDraftEnabled'] == true || _agreement['autoDraftAvailable'] == true)) ...[
+            (_agreement['autoDraftEnabled'] == true || (_lifecycleActive && _agreement['autoDraftAvailable'] == true))) ...[
           TextField(controller: _automationEvidence, enabled: !_busy, maxLength: 255,
             decoration: const InputDecoration(labelText: 'Automation evidence reference'), onChanged: (_) => setState(() {})),
           OutlinedButton(onPressed: _busy || _automationEvidence.text.trim().isEmpty ? null : () => _setAutoDraft(_agreement['autoDraftEnabled'] != true),
             child: Text(_agreement['autoDraftEnabled'] == true ? 'Pause automatic drafts' : 'Enable automatic test drafts')),
         ],
         OutlinedButton(onPressed: _busy ? null : _reloadBilling, child: const Text('Refresh billing status')),
-        OutlinedButton(onPressed: _busy ? null : () => _run(() async {
+        OutlinedButton(onPressed: _busy || !_lifecycleActive ? null : () => _run(() async {
           final revision = int.tryParse(_agreement['revisionId'].toString());
           if (revision == null) return;
           await showDialog<void>(context: context, barrierDismissible: false,
@@ -774,13 +793,13 @@ class _RetailAgreementDialogState extends State<_RetailAgreementDialog> {
         if (_agreement['xeroTestAllowed'] == true)
           OutlinedButton(onPressed: _busy ? null : _openXero, child: const Text('Xero test posting and reconciliation')),
         const SizedBox(height: 12),
-        FilledButton(onPressed: _busy ? null : _prepare, child: const Text('Prepare due period')),
+        FilledButton(onPressed: _busy || !_lifecycleActive ? null : _prepare, child: const Text('Prepare due period')),
         if (_period != null) ...[
           Text(_period!['status'] == 'LOCAL_ISSUED' ? 'Locally issued — Xero test posting is separate' :
             _period!['status'] == 'DRAFT_CREATED' ? 'Local draft created — not issued' : 'Prepared — not posted'),
           _amounts(_period!),
           if (_period!['invoiceId'] != null) Text('Invoice ID: ${_period!['invoiceId']}'),
-          if (_agreement['draftCreationAllowed'] == true && _period!['status'] == 'PREPARED_NOT_POSTED')
+          if (_lifecycleActive && _agreement['draftCreationAllowed'] == true && _period!['status'] == 'PREPARED_NOT_POSTED')
             FilledButton(onPressed: _busy ? null : _createDraft, child: const Text('Create local draft invoice')),
           if (_agreement['localIssueAllowed'] == true && _period!['status'] == 'DRAFT_CREATED') ...[
             TextField(controller: _issueEvidence, enabled: !_busy, maxLength: 255,
@@ -814,6 +833,132 @@ class _RetailAgreementDialogState extends State<_RetailAgreementDialog> {
   ));
 }
 
+
+/// Lifecycle mutations are never retried automatically. State and history are reloaded before further changes.
+class _RecurringLifecycleDialog extends StatefulWidget {
+  const _RecurringLifecycleDialog({required this.revision, required this.loadAgreement, required this.load, required this.action});
+  final int revision;
+  final Future<Map<String, dynamic>> Function() loadAgreement, load;
+  final Future<Map<String, dynamic>> Function(String, Map<String, dynamic>) action;
+  @override State<_RecurringLifecycleDialog> createState() => _RecurringLifecycleDialogState();
+}
+
+class _RecurringLifecycleDialogState extends State<_RecurringLifecycleDialog> {
+  final _evidence = TextEditingController();
+  List<Map<String, dynamic>> _changes = [];
+  String? _state, _selected, _message;
+  bool _busy = false, _loaded = false, _available = false;
+  int _refreshVersion = 0;
+  @override void initState() { super.initState(); _refresh(); }
+  @override void dispose() { _evidence.dispose(); super.dispose(); }
+  bool get _validEvidence => _evidence.text.trim().isNotEmpty && _evidence.text.trim().length <= 255;
+  bool _current(Map<String, dynamic> row) => int.tryParse(row['revisionId'].toString()) == widget.revision;
+  bool get _pending => _changes.any((row) => _current(row) && row['status'] == 'PROPOSED');
+  List<String> get _actions => switch (_state) {
+    'ACTIVE' => ['SUSPEND', 'CANCEL'],
+    'SUSPENDED' => ['REACTIVATE', 'CANCEL'],
+    _ => <String>[],
+  };
+  String _warning(String target) => switch (target) {
+    'SUSPENDED' => 'Suspension stops new billing but does not waive charges. Suspended periods remain billable after reactivation.',
+    'ACTIVE' => 'Reactivation preserves the original schedule and accrued charges. Automatic drafts must be enabled separately.',
+    'CANCELLED' => 'Cancellation is permanent. Approval requires the next unbilled service period to start today (Johannesburg business date), with no unfinished periods. No proration or arrears waiver.',
+    _ => 'The server validates the transition.',
+  };
+  String _target(String? action) => const {'SUSPEND':'SUSPENDED','REACTIVATE':'ACTIVE','CANCEL':'CANCELLED'}[action] ?? '';
+  Future<void> _read() async {
+    final agreement = await widget.loadAgreement();
+    final history = await widget.load();
+    final raw = history['changes'];
+    final state = agreement['lifecycleState'];
+    if (agreement['status'] != 'APPROVED_POSTING_DISABLED' ||
+        int.tryParse(agreement['revisionId'].toString()) != widget.revision ||
+        !const ['ACTIVE','SUSPENDED','CANCELLED'].contains(state) ||
+        raw is! List || raw.any((v) => v is! Map)) throw StateError('Agreement changed or invalid lifecycle data');
+    if (!mounted) return;
+    setState(() {
+      _state = state as String; _selected = null; _refreshVersion++;
+      _changes = raw.map((v) => Map<String, dynamic>.from(v as Map)).toList();
+      _available = agreement['lifecycleAvailable'] == true && history['available'] == true;
+      _loaded = true;
+    });
+  }
+  Future<void> _run(Future<void> Function() work) async {
+    if (_busy) return;
+    setState(() { _busy = true; _message = null; });
+    try { await work(); }
+    catch (_) { if (mounted) setState(() {
+      _loaded = false; _available = false;
+      _message = 'Request failed or outcome unknown. Refresh agreement and history before retrying. Check permission, outstanding billing periods and effective dates.';
+    }); }
+    finally { if (mounted) setState(() => _busy = false); }
+  }
+  Future<void> _refresh() => _run(_read);
+  Future<void> _submit(String operation, {Map<String, dynamic>? row}) => _run(() async {
+    if (!_loaded || !_available || !_validEvidence) return;
+    final evidence = _evidence.text.trim();
+    final selected = _selected;
+    final requestId = row == null ? null : int.tryParse(row['requestId'].toString());
+    if (operation == 'propose') {
+      if (_pending || !_actions.contains(selected)) return;
+    } else if (row == null || requestId == null || requestId <= 0 || !_current(row) || row['status'] != 'PROPOSED' || row['fromState'] != _state) { return; }
+    final target = row == null ? _target(selected) : row['toState'].toString();
+    final confirmed = await showDialog<bool>(context: context, barrierDismissible: false,
+      builder: (ctx) => AlertDialog(title: Text(operation == 'approve' ? 'Independently approve lifecycle change?' : operation == 'withdraw' ? 'Withdraw your pending request?' : 'Propose lifecycle change?'),
+        content: Text('$_state → $target\n${operation == 'withdraw' ? 'Withdrawal does not change the agreement.' : _warning(target)}\nEvidence: $evidence'),
+        actions: [TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Back')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Confirm'))]));
+    if (!mounted || confirmed != true) return;
+    final result = await widget.action(operation, {'revisionId': widget.revision,
+      if (operation == 'propose') 'action': selected else 'requestId': requestId,
+      'evidenceReference': evidence});
+    final expected = const {'propose':'PROPOSED','approve':'APPROVED','withdraw':'WITHDRAWN'}[operation];
+    if (result['status'] != expected) throw StateError('Unexpected lifecycle response');
+    if (!mounted) return;
+    _evidence.clear();
+    await _read();
+    if (mounted) setState(() => _message = operation == 'propose' ? 'Request proposed. Independent approval required.' : 'Request ${expected!.toLowerCase()}. Agreement refreshed.');
+  });
+  @override Widget build(BuildContext context) => PopScope(canPop: !_busy, child: AlertDialog(
+    title: const Text('Agreement lifecycle'),
+    content: SizedBox(width: 520, child: SingleChildScrollView(child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+      Text('Agreement revision: ${widget.revision}'),
+      Text('Current state: ${_loaded ? _state : 'Not verified'}'),
+      const Text('Independent approval is mandatory. Existing invoices remain unchanged. The server verifies employee permissions and ownership.'),
+      OutlinedButton(onPressed: _busy ? null : _refresh, child: const Text('Refresh agreement and history')),
+      if (_loaded && !_available) const Text('Lifecycle changes are disabled in this environment. History is read-only.'),
+      if (_loaded && _available && (_actions.isNotEmpty || _pending)) ...[
+        TextField(controller: _evidence, enabled: !_busy, maxLength: 255, decoration: const InputDecoration(labelText: 'Evidence reference'), onChanged: (_) => setState(() {})),
+        if (!_pending && _actions.isNotEmpty) ...[
+          DropdownButtonFormField<String>(key: ValueKey(_refreshVersion), value: _selected, decoration: const InputDecoration(labelText: 'Lifecycle action'),
+            items: _actions.map((v) => DropdownMenuItem(value: v, child: Text(v))).toList(),
+            onChanged: _busy ? null : (v) => setState(() => _selected = v)),
+          if (_selected != null) Text(_warning(_target(_selected))),
+          FilledButton(onPressed: !_busy && _validEvidence && _actions.contains(_selected) ? () => _submit('propose') : null, child: const Text('Propose change')),
+        ],
+        if (_pending) const Text('An outstanding request must be resolved first.'),
+      ],
+      if (_loaded && _changes.isEmpty) const Text('No lifecycle requests.'),
+      if (_loaded) for (final row in _changes) ...[
+        const Divider(),
+        Text('${row['fromState']} → ${row['toState']} | ${row['status']}'),
+        Text('Request: ${row['requestId']} | Revision: ${row['revisionId']}'),
+        Text('Proposed by: ${row['proposedBy']} | ${row['proposedAt']}'),
+        Text('Proposal evidence: ${row['proposalEvidence']}'),
+        if (row['approvedBy'] != null) Text('Approved by: ${row['approvedBy']} | ${row['approvedAt']} | ${row['approvalEvidence']}'),
+        if (row['withdrawnBy'] != null) Text('Withdrawn by: ${row['withdrawnBy']} | ${row['withdrawnAt']} | ${row['withdrawalEvidence']}'),
+        if (_available && _current(row) && row['status'] == 'PROPOSED' && row['fromState'] == _state) ...[
+          OutlinedButton(onPressed: !_busy && _validEvidence ? () => _submit('approve', row: row) : null, child: const Text('Independently approve')),
+          OutlinedButton(onPressed: !_busy && _validEvidence ? () => _submit('withdraw', row: row) : null, child: const Text('Withdraw own request')),
+        ],
+      ],
+      if (_busy) const LinearProgressIndicator(),
+      if (_message != null) Text(_message!),
+    ]))),
+    actions: [TextButton(onPressed: _busy ? null : () => Navigator.pop(context), child: const Text('Close'))],
+  ));
+}
 
 /// Server-authoritative price history. Never retry a mutation automatically.
 class _RecurringPriceChangeDialog extends StatefulWidget {

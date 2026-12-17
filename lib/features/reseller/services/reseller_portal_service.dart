@@ -18,6 +18,15 @@ class ResellerPortalService {
       _map('/v2/reseller-portal/clients/${Uri.encodeComponent(tenantId)}/recurring-billing/agreement');
   Future<Map<String, dynamic>> approveRecurringBillingAgreement(String tenantId, int revisionId, Map<String, dynamic> body) =>
       _postMap('/v2/reseller-portal/clients/${Uri.encodeComponent(tenantId)}/recurring-billing/proposals/$revisionId/approve-agreement', body);
+  Future<Map<String, dynamic>> recurringLifecycle(String tenantId) =>
+      _map('/v2/reseller-portal/clients/${Uri.encodeComponent(tenantId)}/recurring-billing/agreement/lifecycle');
+  Future<Map<String, dynamic>> recurringLifecycleAction(String tenantId, String action, Map<String, dynamic> body) {
+    if (!const ['propose', 'approve', 'withdraw'].contains(action)) {
+      throw ArgumentError('Unsupported lifecycle action');
+    }
+    final suffix = action == 'propose' ? '' : '/$action';
+    return _postMap('/v2/reseller-portal/clients/${Uri.encodeComponent(tenantId)}/recurring-billing/agreement/lifecycle$suffix', body);
+  }
   Future<Map<String, dynamic>> recurringPriceChanges(String tenantId) =>
       _map('/v2/reseller-portal/clients/${Uri.encodeComponent(tenantId)}/recurring-billing/agreement/price-changes');
   Future<Map<String, dynamic>> proposeRecurringPriceChange(String tenantId, Map<String, dynamic> body) =>
